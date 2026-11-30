@@ -128,6 +128,15 @@ function clearReservation(taskPath, id) {
   });
 }
 
+// Every chat on this machine that holds a claim right now (task 279). A
+// release clears the record's session, and a close releases, so a session
+// still on a record is a live claim.
+function claimingSessions() {
+  const out = new Set();
+  for (const rec of Object.values(readAll())) if (rec && typeof rec.session === 'string' && rec.session) out.add(rec.session);
+  return out;
+}
+
 // Lay this machine's record over a task's parsed frontmatter `env` (in memory
 // only). Called by readTaskFile for every task it loads.
 function withLocalClaim(taskPath, fm) {
@@ -141,4 +150,4 @@ function withLocalClaim(taskPath, fm) {
   return fm;
 }
 
-export { CLAIMS_PATH, claimKey, localClaim, setLocalClaim, recordReservation, clearReservation, withLocalClaim };
+export { CLAIMS_PATH, claimKey, localClaim, setLocalClaim, recordReservation, clearReservation, claimingSessions, withLocalClaim };

@@ -74,6 +74,11 @@
 //
 // computePlan() is pure (plain inputs, no fs/git) so the rules are testable;
 // planFor() gathers the inputs for a registered project.
+//
+// Beside the groups, never in them: `chats`, the project's open chats that hold
+// no task (task 279, core/chats-without-task.mjs states which). "In progress"
+// stays claimed tasks; the Plan tab shows the chats in a band of their own, and
+// the All tab's project boxes read the same list.
 
 import { join, basename, dirname } from 'node:path';
 import { existsSync, statSync, realpathSync } from 'node:fs';
@@ -85,6 +90,7 @@ import { gitWorktrees } from './worktrees.mjs';
 import { tasksDirOf } from './tasks-dir.mjs';
 import { liveForTask, claimedByOther, cachedUser } from './live-state.mjs';
 import { whoAmI } from './close.mjs';
+import { chatsWithoutTask } from './chats-without-task.mjs';
 
 // A folder entry that says nothing about WHICH files: top-level (docs/, core/,
 // cli/ …) or covering more tracked files than this. Ignored for clashes.
@@ -354,7 +360,13 @@ function computePlan(input) {
 
 // Gather the inputs for a registered project and compute its plan.
 // `projects` = discoverProjects() (for cross-project deps both ways).
-async function planFor(proj, projects = []) {
+// `chats: false` leaves out the chats with no task, and `live: false` each
+// claimed task's agent state — for the All tab's box, which reads both fresh
+// itself (core/in-progress.mjs). On the background thread, where the box is
+// computed, the agent state would ask the agent app for each chat's status
+// one read of its whole chat list at a time (the portal's main thread answers
+// them from the cache the chats-list build fills).
+async function planFor(proj, projects = [], { chats = true, live = true } = {}) {
   const tasks = loadTasks(tasksDirOf(proj.path));
   for (const t of tasks) t.derived = computeDerived(t, tasks, proj.path, false);
   const tracked = ((await gitP(['ls-files'], proj.path)) || '').split('\n').filter(Boolean);
@@ -411,8 +423,9 @@ async function planFor(proj, projects = []) {
   }
 
   const user = cachedUser(whoAmI);
-  return computePlan({ slug: proj.slug, tasks, tracked, isDir, liveWorktrees, branchAhead, branchBehind, lastMerge, tickTimes, dependents,
-    liveOf: (fm) => liveForTask(fm, { user }), otherOf: (fm) => claimedByOther(fm, user) });
+  const plan = computePlan({ slug: proj.slug, tasks, tracked, isDir, liveWorktrees, branchAhead, branchBehind, lastMerge, tickTimes, dependents,
+    liveOf: live ? (fm) => liveForTask(fm, { user }) : () => null, otherOf: (fm) => claimedByOther(fm, user) });
+  return chats ? { ...plan, chats: chatsWithoutTask(proj.slug) } : plan;
 }
 
 // The newest `[#N]` commit time per task id, from `git log --format=%ct%x01%s`

@@ -207,7 +207,10 @@ function pruneGone({
   return gone;
 }
 
-// At most once a minute: the check looks for each chat's transcript.
+// At most once a minute: the check looks for each chat's transcript (~0.3s for
+// ~300 chats, 2026-11-28). In the portal it runs in the background build of the
+// chats with no task (task 279: with a feeder set, snapshot() leaves it to that
+// build's own snapshot()), never inside a poll.
 let lastPrune = { at: 0, dir: null };
 function pruneSometimes(dir) {
   if (lastPrune.dir === dir && Date.now() - lastPrune.at < 60 * 1000) return;
@@ -219,7 +222,7 @@ function pruneSometimes(dir) {
 // write is a rename into it, which bumps its mtime).
 let snap = { mtimeMs: null, dir: null, records: new Map(), workers: new Map() };
 function snapshot(dir = LIVE_DIR) {
-  if (dir === LIVE_DIR) pruneSometimes(dir);
+  if (dir === LIVE_DIR && !feeder) pruneSometimes(dir);
   let mtimeMs = null;
   try { mtimeMs = statSync(dir).mtimeMs; } catch { return { records: new Map(), workers: new Map() }; }
   if (snap.dir === dir && snap.mtimeMs === mtimeMs) return snap;
@@ -245,27 +248,68 @@ function snapshot(dir = LIVE_DIR) {
   return snap;
 }
 
-// Whether the owner archived or deleted each claimed task's chat in the agent
-// app (task 226): 'open' | 'archived' | 'deleted' | 'unknown', from the
-// driver. Asked at most once a minute, all known chats in one call — the
-// portal asks on every poll, and the driver reads the app's whole chat list.
-// Holds only the chats a claimed task has asked about.
+// Whether the owner archived or deleted each chat in the agent app (task 226):
+// 'open' | 'archived' | 'deleted' | 'unknown', from the driver. Asked at most
+// once a minute, all known chats in one call — the portal asks on every poll,
+// and the driver reads the app's whole chat list. Holds the chats a claimed
+// task has asked about, and the chats with no task the Plan lists (task 279).
+// chatStatuses(ids) asks for several at once: one call to the driver for all of
+// them, where asking one by one would read the app's list once per new chat.
+//
+// IN THE PORTAL, OFF THE REQUEST THREAD (task 279). Reading the app's chat list
+// takes ~0.2s, and the portal is one thread: a refresh inside a poll stalled
+// every request behind it. So the always-on portal hands this cache a FEEDER
+// (core/chats-without-task.mjs startChatsInBackground): the background build of
+// the chats-with-no-task list reads the app's chat list once and answers every
+// chat this cache knows, plus any it was asked about since (seedChatStatuses).
+// With a feeder, chatStatuses never calls the driver: a chat it hasn't heard of
+// reads 'unknown' (its live record shows, never "archived") until the next
+// build, which it asks for. Without one — the CLI, tests — it asks the driver
+// itself, as before.
 let chatCache = { at: 0, map: new Map() };
-function chatStatus(session) {
-  if (!session) return 'unknown';
-  if (typeof adapter.sessions?.status !== 'function' || !adapter.sessions.supported) return 'unknown';
-  if (Date.now() - chatCache.at > 60 * 1000 || !chatCache.map.has(session)) {
-    const ids = [...new Set([session, ...chatCache.map.keys()])];
+let feeder = null;
+let pending = new Set();
+function chatStatuses(sessions) {
+  const want = [...new Set((sessions || []).filter(Boolean))];
+  if (typeof adapter.sessions?.status !== 'function' || !adapter.sessions.supported) return new Map(want.map((id) => [id, 'unknown']));
+  if (feeder) {
+    const unseen = want.filter((id) => !chatCache.map.has(id));
+    for (const id of unseen) pending.add(id);
+    if (unseen.length || Date.now() - chatCache.at > 60 * 1000) feeder();
+    return new Map(want.map((id) => [id, chatCache.map.get(id) || 'unknown']));
+  }
+  if (want.length && (Date.now() - chatCache.at > 60 * 1000 || want.some((id) => !chatCache.map.has(id)))) {
+    const ids = [...new Set([...want, ...chatCache.map.keys()])];
     let got = {};
     try { got = adapter.sessions.status(ids) || {}; } catch { /* the app's list is unreadable: unknown */ }
     chatCache = { at: Date.now(), map: new Map(ids.map((id) => [id, got[id] || 'unknown'])) };
   }
-  return chatCache.map.get(session) || 'unknown';
+  return new Map(want.map((id) => [id, chatCache.map.get(id) || 'unknown']));
+}
+function chatStatus(session) {
+  if (!session) return 'unknown';
+  return chatStatuses([session]).get(session);
 }
 // The known chats' statuses, refreshed by the same once-a-minute rule.
 function knownChatStatuses() {
   const ids = [...chatCache.map.keys()].sort();
   return ids.map((id) => [id, chatStatus(id)]);
+}
+
+// The feeder side (task 279). `fn()` asks for the next build, and returns at
+// once; chatStatusIds() is what that build must answer (every known chat and
+// every one asked about since); seedChatStatuses() files its answers, read
+// from the app's chat list at `at`, and returns how many chats are still
+// waiting — asked about while that build ran, so not in it. The feeder starts
+// the next build at once for them (task 280): left for a later request to ask
+// again, a deleted chat read "unknown" for up to a minute after a restart.
+function feedChatStatuses(fn) { feeder = fn; pending = new Set(); }
+function chatStatusIds() { return [...new Set([...chatCache.map.keys(), ...pending])]; }
+function seedChatStatuses(entries, at) {
+  const map = new Map(chatCache.map);
+  for (const [id, st] of entries) { map.set(id, st); pending.delete(id); }
+  chatCache = { at, map };
+  return pending.size;
 }
 
 // What the portal's change check (core/versions.mjs, task 173) needs to know:
@@ -323,12 +367,36 @@ function liveForTask(fm, { user = null, dir = LIVE_DIR, chatStatus: statusOf = c
   const env = fm?.env && typeof fm.env === 'object' ? fm.env : {};
   if (!env.claimed_at || adapter.name === 'none' || claimedByOther(fm, user)) return null;
   const session = env.claimed_by_session ? String(env.claimed_by_session) : null;
+  const agent = session && adapter.liveState?.supported ? snapshot(dir).workers.get(session)?.get(normId(fm.id)) : null;
+  return stateOf({ session, agent, dir, statusOf });
+}
+
+// The live state of a chat that holds no task (task 279), the same shape and
+// the same rules as liveForTask — the chat as a whole, never a worker in it.
+// null only when no driver is active.
+function liveForChat(session, { dir = LIVE_DIR, chatStatus: statusOf = chatStatus } = {}) {
+  if (!session || adapter.name === 'none') return null;
+  return stateOf({ session: String(session), agent: null, dir, statusOf });
+}
+
+// A chat that is running, or waiting on you, is IN USE (task 279): archiving it
+// would stop it mid-turn. Its own live state says so — documented hook events
+// only (task 202); idle, background, error and no signal are not in use. The
+// one rule for every report that says whether a chat can be archived: the
+// Cleanup tab and `cogyard cleanup` (core/cleanup.mjs holdChatsInUse) and
+// `cogyard sessions archivable`. → the reason ("in use — running"), or null.
+const IN_USE = { working: 'in use — running', needs: 'in use — waiting on you' };
+function inUseWhy(live) { return IN_USE[live?.state] || null; }
+
+// One chat's (or one worker's) state as the portal shows it — liveForTask's and
+// liveForChat's shared reading, so a task's chat and a chat with no task can
+// never read differently.
+function stateOf({ session, agent, dir, statusOf }) {
   const canOpen = (state) => !!session && typeof adapter.sessions?.open === 'function' && state !== 'archived' && state !== 'deleted';
   const out = (o) => ({ ...o, session, canOpen: canOpen(o.state) });
   if (!adapter.liveState?.supported) return out({ driver: adapter.name, state: 'unknown', since: null, at: null, autopilot: false });
 
   const s = snapshot(dir);
-  const agent = session ? s.workers.get(session)?.get(normId(fm.id)) : null;
   const rec = session ? s.records.get(agent ? `${session}~${agent}` : session) : null;
   const gone = session ? statusOf(session) : 'unknown';
   const chat = session ? s.records.get(session) : null;
@@ -340,4 +408,7 @@ function liveForTask(fm, { user = null, dir = LIVE_DIR, chatStatus: statusOf = c
     since: rec.since ?? null, at: rec.at ?? null, autopilot: !!agent });
 }
 
-export { LIVE_DIR, recordEvent, snapshot, pruneGone, liveForTask, liveSignature, claimedByOther, cachedUser };
+export {
+  LIVE_DIR, recordEvent, snapshot, pruneGone, liveForTask, liveForChat, chatStatuses, liveSignature, claimedByOther, cachedUser,
+  feedChatStatuses, chatStatusIds, seedChatStatuses, inUseWhy,
+};

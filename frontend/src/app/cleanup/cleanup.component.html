@@ -101,10 +101,7 @@
                   @if (!i.chat) {
                     <span class="dim">no chat found</span>
                   } @else {
-                    <span class="o-title-line">
-                      <img class="o-chat" src="assets/chat.svg" alt="" aria-hidden="true" />
-                      <span class="o-title">{{ i.chat.title }}</span>
-                    </span>
+                    <span class="o-title-line"><app-chat-name [title]="i.chat.title" /></span>
                   }
                 </td>
 
@@ -200,15 +197,14 @@
               <tr>
                 <th class="col-ctitle">Chat</th>
                 <th class="col-ctasks">Tasks</th>
-                <th class="col-cwhen">Last activity</th>
+                <th class="col-cwhen">Now</th>
                 <th class="col-cstatus">Status</th>
               </tr>
             </ng-template>
             <ng-template #body let-c>
               <tr [class.held]="!c.ready">
-                <!-- assets/chat.svg, like every other glyph in this app
-                     (git-worktree.svg, files.svg, …) rather than an inline
-                     SVG. -->
+                <!-- The chat's name: app-chat-name, the one rendering of it
+                     (task 279), as in the worktrees table above. -->
                 <!-- The flex layout sits on an inner span, never the <td>: a
                      cell with display:flex stops being a table cell, and its
                      border and vertical alignment fall out of the row (task 150). -->
@@ -216,14 +212,9 @@
                      indented one step per level, with a guide line per level
                      joining it to its parent, like Claude's own sidebar. The
                      lines span the full cell height so they join row to row. -->
-                <td [class.c-nested]="c.depth">
-                  @for (i of guides(c); track i) {
-                    <span class="c-guide" [style.--i]="i" aria-hidden="true"></span>
-                  }
-                  <span class="o-title-line" [style.--depth]="c.depth || 0">
-                    <img class="o-chat" src="assets/chat.svg" alt="" aria-hidden="true" />
-                    <span class="o-title">{{ c.title }}</span>
-                  </span>
+                <td [class.nest-host]="c.depth">
+                  <app-nest-guides [depth]="c.depth" />
+                  <span class="o-title-line nest-in" [style.--depth]="c.depth || 0"><app-chat-name [title]="c.title" /></span>
                 </td>
                 <!-- EVERY task, none hidden, each carrying its own state:
                      the ring marks a task the chat WORKED on (committed,
@@ -240,7 +231,14 @@
                     }
                   </span>
                 </td>
-                <td class="mono dim nw">{{ (c.lastActivityAt || '').slice(0, 10) || '—' }}</td>
+                <!-- Task 279: what the chat is doing now — the Plan's agent line —
+                     or, with no live record (a chat older than the hook), the
+                     day it was last active, as before. -->
+                @if (c.agent && c.agent.state !== 'unknown') {
+                  <td class="nw"><app-agent-state [live]="c.agent" /></td>
+                } @else {
+                  <td class="mono dim nw">{{ (c.lastActivityAt || '').slice(0, 10) || '—' }}</td>
+                }
                 <!-- The blocker kind, at a glance, without reading every
                      task chip's tooltip. -->
                 <!-- A worktree hold names its worktree(s) with the same chip
@@ -249,7 +247,7 @@
                 <td>
                   <!-- It names what it waits on (task 152: WAITING ON #19, #33, #35), so it may
                        wrap rather than run past its column. -->
-                  <app-flag [tone]="c.ready ? 'good' : 'warn'" [wrap]="true" [pTooltip]="c.reason">{{ blockerKind(c) }}</app-flag>
+                  <app-flag [tone]="statusTone(c)" [wrap]="true" [pTooltip]="c.reason">{{ blockerKind(c) }}</app-flag>
                   @for (w of heldByWorktrees(c); track w) {
                     <span class="c-held-tree"><app-git-ref kind="worktree" [name]="w" (open)="jumpWorktree.emit($event)" /></span>
                   }

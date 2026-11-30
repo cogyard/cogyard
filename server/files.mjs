@@ -419,12 +419,17 @@ export async function writeWorkFile(wtPath, rel, content, baseHash) {
 // `git diff` — synthesize an all-added patch (the untracked-file pattern).
 // `from` = a renamed file's old path, so git pairs the two paths instead of
 // showing the whole file as added.
+// An untracked path that isn't a plain file inside the worktree — a link to a
+// folder (the task link), a link leading out, a broken link, a path through a
+// link — has an empty diff and is never read (task 282; /api/file's rule for
+// links, task 269). Reading the task link's folder threw EISDIR: a 500.
 export async function wtDiff(wtPath, rel, { ignoreWs = false, base = 'main', from = null } = {}) {
   const isTracked = !!gitZ(['ls-files', '--cached', '-z', '--', rel], wtPath);
   if (!isTracked) {
-    const fp = join(wtPath, rel);
-    if (!existsSync(fp)) return '';
-    const buf = readFileSync(fp);
+    let real;
+    try { real = realpathSync(join(wtPath, rel)); } catch { return ''; } // missing or broken
+    if (!within(real, realpathSync(wtPath)) || !statSync(real).isFile()) return '';
+    const buf = readFileSync(real);
     if (buf.includes(0)) return `Binary files /dev/null and b/${rel} differ`;
     const lines = buf.toString('utf8').split('\n');
     if (lines.length && lines[lines.length - 1] === '') lines.pop();

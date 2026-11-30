@@ -17,13 +17,18 @@
 //   search "…"  chat text search, one row per chat (task 215)
 //
 // Rule 1 ("the default invocation is a pure read-only report") is now
-// structural: this file imports nothing that can write.
+// structural: this file imports nothing that can write. One housekeeping
+// exception, since `archivable` reads each chat's live state (task 279): reading
+// the live-state folder drops cogyard's own records of chats whose transcripts
+// are gone (core/live-state.mjs pruneGone) — never a chat, a transcript or a
+// worktree.
 
 import { sessionsAudit, findChats, resolveChat, allWorktreeCandidates, archiveBucketOf } from '../core/sessions-audit.mjs';
 import { chatsForTask } from '../core/task-chats.mjs';
 import { readChat, searchChats } from '../core/chat-read.mjs';
 import { HOME } from '../core/paths.mjs';
 import { adapter } from '../core/drivers.mjs';
+import { liveForChat, inUseWhy } from '../core/live-state.mjs';
 import { currentScope, inScope, scopeNote } from './scope.mjs';
 
 function help() {
@@ -264,20 +269,25 @@ async function main() {
     const open = ((adapter.sessions && adapter.sessions.supported) ? adapter.sessions.list() : [])
       .filter((s) => !s.isArchived);
     const rows = (await Promise.all(open.map((s) => resolveChat(s, cache)))).filter(inScope(scope));
+    // A chat running or waiting on you is held (task 279), as the Cleanup tab
+    // and `cogyard cleanup` hold it. Every row here is in the app's list and
+    // not archived, so its status is "open" — the app is not asked again.
+    for (const r of rows) r.inUse = inUseWhy(liveForChat(r.sessionId, { chatStatus: () => 'open' }));
+    const bucketOf = (r) => archiveBucketOf(r.verdict, { inUse: !!r.inUse });
     if (flags.includes('--json')) {
-      process.stdout.write(JSON.stringify({ rows: rows.map((r) => ({ ...r, bucket: archiveBucketOf(r.verdict) })) }, null, 2) + '\n', () => process.exit(0));
+      process.stdout.write(JSON.stringify({ rows: rows.map((r) => ({ ...r, bucket: bucketOf(r) })) }, null, 2) + '\n', () => process.exit(0));
       return;
     }
     process.stdout.write(scopeNote(scope));
     process.stdout.write(legend());
     const buckets = { safe: [], safe_stale_lock: [], in_flight: [], no_verdict: [] };
-    for (const r of rows) buckets[archiveBucketOf(r.verdict)].push(r);
+    for (const r of rows) buckets[bucketOf(r)].push(r);
     const line = (r) => `  ${(r.lastActivityAt || '?').slice(0, 10)}  "${r.title}"  [${r.project || '?'}]` +
-      (r.worktree ? `  wt:${r.worktree.name}` : '') + (r.verdict !== 'NO_WORKTREE' ? `  ${r.verdict}` : '');
+      (r.worktree ? `  wt:${r.worktree.name}` : '') + (r.verdict !== 'NO_WORKTREE' ? `  ${r.verdict}` : '') + (r.inUse ? `  ${r.inUse}` : '');
     const section = (title, list) => { if (list.length) { process.stdout.write(`\n== ${title} (${list.length}) ==\n`); list.forEach((r) => process.stdout.write(line(r) + '\n')); } };
     section('SAFE TO ARCHIVE — work landed (worktree merged+clean, or none)', buckets.safe);
     section('SAFE TO ARCHIVE — but the worktree is stale-locked (unlock before cleanup)', buckets.safe_stale_lock);
-    section('HOLD — work in flight (dirty / unmerged / live)', buckets.in_flight);
+    section('HOLD — work in flight (dirty / unmerged / live), or the chat in use (running / waiting on you)', buckets.in_flight);
     section('NO VERDICT — repo gone; archive is harmless, nothing to clean', buckets.no_verdict);
     process.stdout.write(`\narchiving never deletes anything — it is a reversible UI flag; worktrees are cleaned separately (\`cogyard cleanup worktrees\` / \`cogyard cleanup worktrees --all\`).\n`);
     process.exit(0);

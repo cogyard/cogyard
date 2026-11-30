@@ -1,0 +1,7 @@
+@let c = chat();
+<div class="pcard">
+  <app-chat-name layout="card" [title]="c.title" iconTip="A chat that holds no task" />
+  @if (c.agent) {
+    <div class="pc-line"><app-agent-state layout="card" [live]="c.agent" /></div>
+  }
+</div>

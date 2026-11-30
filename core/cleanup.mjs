@@ -38,7 +38,7 @@ import { basename, dirname, resolve, join } from 'node:path';
 import { existsSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { adapter } from './drivers.mjs';
-import { tryExec, findRepoRoot } from './exec.mjs';
+import { tryExec, findRepoRoot, gitP } from './exec.mjs';
 import { readRegistry } from './registry.mjs';
 import { loadTasks } from './frontmatter.mjs';
 import { isClosed } from './status.mjs';
@@ -47,6 +47,8 @@ import { usageSessions, sessionTaskIdsAll } from './activity.mjs';
 import { taskUsage, resolveProjectForPath, chatSignals, claimWindows } from './usage.mjs';
 import { sweepLaunchEntries } from './launch.mjs';
 import { tasksDirOf } from './tasks-dir.mjs';
+import { liveForChat, inUseWhy } from './live-state.mjs';
+import { onBackgroundThread, runSteps, runStepsTakingTurns } from './background.mjs';
 
 // --- the command strings, authored ONCE -------------------------------------
 // Display and execution must never diverge, so both come from here. Before this
@@ -67,12 +69,15 @@ const unlockCmd = (repoPath, worktreePath) => `git -C ${repoPath} worktree unloc
 // The branch tip is the honest reading of "when did I last touch this" — a
 // worktree's directory mtime moves for reasons that aren't work (a build, an
 // editor, a `find`), while a commit is something you did.
-function branchDates(repoPath) {
+//
+// Awaited, never run synchronously (task 280): the report runs on the portal's
+// one request thread.
+async function branchDates(repoPath) {
   const map = new Map();
-  const raw = tryExec("git for-each-ref --format='%(refname:short)|%(committerdate:iso-strict)' refs/heads/", { cwd: repoPath });
+  const raw = await gitP(['for-each-ref', '--format=%(refname:short)|%(committerdate:iso-strict)', 'refs/heads/'], repoPath);
   if (!raw) return map;
   for (const line of raw.split('\n')) {
-    const [name, date] = line.replace(/^'|'$/g, '').split('|');
+    const [name, date] = line.split('|');
     if (name && date) map.set(name, date);
   }
   return map;
@@ -119,12 +124,26 @@ function taskStatuses(repoPath) {
 // own name), so the chat showed on no Cleanup tab. chatProject() files it
 // under its top chat's project instead. Only when the driver supplies the
 // parent link; without it nothing changes.
-function openChats(slugs = null) {
+//
+// `keep(row)`, when given, picks which of the app's rows to read at all, before
+// any transcript is opened — the chats-with-no-task list (task 279) reads only
+// recent or active chats, since reading every open chat's signals costs ~1s.
+// `rows`, when given, is the app's chat list the caller has just read
+// (adapter.sessions.list()), so a caller that needs it for something else too
+// reads it once (~0.2s each read).
+//
+// Written as steps (task 280, core/background.mjs): openChatsSteps() yields
+// after every CHATS_PER_STEP transcripts read, so on the portal's background
+// thread the other reads take turns with it (runStepsTakingTurns); openChats()
+// runs the same steps straight through.
+function openChats(slugs = null, opts = {}) { return runSteps(openChatsSteps(slugs, opts)); }
+const CHATS_PER_STEP = 8;
+function* openChatsSteps(slugs = null, { keep = null, rows = null } = {}) {
   if (!(adapter.sessions && adapter.sessions.supported)) return [];
   const usage = usageSessions();
   const claims = claimWindows();
   const inScope = (project) => !slugs || slugs.has(project);
-  const all = adapter.sessions.list();
+  const all = rows || adapter.sessions.list();
   // Archived rows too: a child's top chat may be archived and still names
   // the project.
   const byId = new Map(all.filter((s) => s.sessionId).map((s) => [s.sessionId, s]));
@@ -132,6 +151,7 @@ function openChats(slugs = null) {
   const out = [];
   for (const s of all) {
     if (s.isArchived) continue;
+    if (keep && !keep(s)) continue;
     const project = chatProject(s, byId, resolveProjectForPath, registered);
     if (!inScope(project)) continue;
     // Filed here only through its top chat (task 258): it ran in another
@@ -141,6 +161,7 @@ function openChats(slugs = null) {
     // name this project themselves count: a claim recorded against it, and
     // (in workedTasks) creating or editing a file in its store.
     const adopted = project !== (s.cwd ? resolveProjectForPath(s.cwd) : null);
+    if (out.length && out.length % CHATS_PER_STEP === 0) yield;
     const read = chatSignals(s.sessionId);
     const live = adopted ? { ...read, commitTasks: {}, tasks: {}, worktrees: {}, ranIn: {} } : read;
     // The ladder's inputs, shaped as the ledger row would have been but from
@@ -363,11 +384,32 @@ function chatArchiveReadiness(chat, statuses, taskIdsWithLiveWorktree, liveWorkt
 }
 
 // "waiting on #4, worktree foo, chat "Rehearsal"" — one phrase for every hold.
+// A chat in use (task 279) leads: "in use — running; waiting on #4".
 function heldReason(waitingOn) {
+  const inUse = waitingOn.find((w) => w.inUse);
   const tasks = waitingOn.filter((w) => w.taskId).map((w) => `#${w.taskId}`);
   const trees = waitingOn.filter((w) => w.worktree).map((w) => `worktree ${w.worktree}`);
   const chats = waitingOn.filter((w) => w.chat).map((w) => `chat "${w.title || w.chat}"`);
-  return 'waiting on ' + [...tasks, ...trees, ...chats].join(', ');
+  const rest = [...tasks, ...trees, ...chats];
+  const waiting = rest.length ? 'waiting on ' + rest.join(', ') : '';
+  return inUse ? [inUse.why, waiting].filter(Boolean).join('; ') : waiting;
+}
+
+// A chat that is running, or waiting on you, is in use (task 279; the rule is
+// core/live-state.mjs inUseWhy, shared with `cogyard sessions archivable`).
+// Holds the chat whatever else it worked on, task 152's "a chat with no
+// worked task is READY" included. Mutates the row: sets `agent`, and on a hold
+// adds { inUse, why } to waitingOn, clears ready and rewrites reason.
+function holdChatsInUse(rows, liveOf = (id) => liveForChat(id)) {
+  for (const r of rows) {
+    r.agent = liveOf(r.sessionId);
+    const why = inUseWhy(r.agent);
+    if (!why) continue;
+    r.waitingOn = [{ inUse: r.agent.state, why }, ...r.waitingOn];
+    r.ready = false;
+    r.reason = heldReason(r.waitingOn);
+  }
+  return rows;
 }
 
 // Chats that touched `taskId`, best-driver-first. `taskIds` arrives from the
@@ -447,7 +489,7 @@ async function projectCleanup(proj, { chats, statusesByRepo }) {
   const projectChats = chats
     .filter((c) => c.project === proj.slug)
     .map((c) => ({ ...c, worked: workedTasks(c, statuses, { slug: proj.slug, storeDir }) }));
-  const dates = branchDates(repoPath);
+  const dates = await branchDates(repoPath);
 
   // EVERY open chat in this project, ready or not — the full mirror of what
   // Claude Code's own sidebar shows here (task 144). This is independent of
@@ -467,6 +509,14 @@ async function projectCleanup(proj, { chats, statusesByRepo }) {
     // remove first, archive after.
     ...chatArchiveReadiness(ch, statuses, liveTaskIds, liveNames),
   }));
+  // Each chat's live state, and a hold on one in use (task 279) — before the
+  // parent pass, so a parent waits on a child that is running. Every chat here
+  // came out of the app's chat list openChats() just read, not archived, so it
+  // is open: the driver is never asked again (it read the whole list once per
+  // project, 14 times in an all-projects report), and these ~380 chats stay out
+  // of the live-state status cache — in it, archiving any one of them would
+  // have moved every Plan, All and Tasks change code from then on.
+  holdChatsInUse(chatRows, (id) => liveForChat(id, { chatStatus: () => 'open' }));
   holdParentsOnChildren(chatRows);
   const readinessOf = new Map(chatRows.map((r) => [r.sessionId, r]));
 
@@ -519,12 +569,25 @@ async function projectCleanup(proj, { chats, statusesByRepo }) {
   return row;
 }
 
-// The whole report: every registered project, or one when `slug` is given.
+// The whole report: every registered project, or one when `slug` is given. In
+// the portal it runs on the background thread (core/background.mjs, task 280):
+// in-line it froze the whole portal while it ran — reading every open chat's
+// transcripts (0.46s warm and 3.7s cold for cogyard, 1.4s and 13s for every
+// project, 2026-11-28), and starting a git process per worktree, which Node
+// does synchronously (~0.4s of the thread per all-projects report, even with
+// every git call awaited). The CLI and tests run it in-line.
 async function cleanupReport({ slug = null } = {}) {
+  return onBackgroundThread('cleanupReport', { slug }, () => cleanupReportInline({ slug }));
+}
+
+// The report itself, on whichever thread calls it.
+async function cleanupReportInline({ slug = null } = {}) {
   const all = readRegistry();
   const projects = slug ? all.filter((p) => p.slug === slug) : all;
-  // Scoped, so a one-project report opens only that project's transcripts.
-  const chats = openChats(new Set(projects.map((p) => p.slug)));
+  // Scoped, so a one-project report opens only that project's transcripts. Read
+  // taking turns, so on the background thread the other reads aren't held up by
+  // a few hundred transcripts read in one go (core/background.mjs).
+  const chats = await runStepsTakingTurns(openChatsSteps(new Set(projects.map((p) => p.slug))));
   const statusesByRepo = new Map();
   // Projects in parallel too — on the all-projects view each one is an
   // independent pile of git questions.
@@ -645,7 +708,7 @@ async function removeWorktree({ repoPath, worktreePath, branch, project = null, 
 }
 
 export {
-  cleanupReport, projectCleanup, chatArchiveReadiness, workedTasks, actionFor, openChats, rankChatsForTask, chatForWorktree,
-  chatProject, holdParentsOnChildren, nestChats,
+  cleanupReport, cleanupReportInline, projectCleanup, chatArchiveReadiness, workedTasks, taskStatuses, actionFor,
+  openChats, openChatsSteps, rankChatsForTask, chatForWorktree, chatProject, holdParentsOnChildren, holdChatsInUse, nestChats,
   removeWorktree, removeCmd, undoCmd, unlockCmd,
 };

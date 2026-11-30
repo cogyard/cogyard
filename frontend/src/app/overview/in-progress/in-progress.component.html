@@ -2,7 +2,11 @@
   <section class="ip"><p-skeleton height="96px" /></section>
 } @else if (boxes().length || oldClaims().length || quiet().length || unreadable().length) {
   <section class="ip">
-    <div class="ip-head"><span class="widget-title">In progress and recently done</span></div>
+    <div class="ip-head">
+      <span class="widget-title">In progress and recently done</span>
+      <!-- Task 279: show or hide the chats with no task (shared with the Plan tab). -->
+      <app-chats-toggle />
+    </div>
     @if (boxes().length) {
       <div class="grid">
         @for (b of boxes(); track b.slug) { <ng-container *ngTemplateOutlet="box; context: { $implicit: b, old: false }" /> }
@@ -70,7 +74,7 @@
           <div class="done-pop">
             <div class="widget-title pop-title">{{ b.label }} — recently done</div>
             @for (g of b.groups; track g.label) {
-              <div class="hint sm when-label">{{ g.label }}</div>
+              <div class="hint sm group-label">{{ g.label }}</div>
               @for (t of g.tasks; track t.id) {
                 <div class="task">
                   <div class="r1">
@@ -91,7 +95,7 @@
 
     @if (old && claimedLine(b)) { <div class="hint sm">{{ claimedLine(b) }}</div> }
 
-    @if (b.tasks.length) {
+    @if (b.tasks.length || b.chats.length) {
       <div class="tasks">
         @for (t of b.tasks; track t.id) {
           <div class="task open-look" (click)="look.set({ slug: b.slug, id: t.id })">
@@ -108,6 +112,19 @@
               <app-task-squares [boxes]="t.boxes" [done]="t.done" [total]="t.total" [code]="t.code" />
             </div>
           </div>
+        }
+        <!-- Task 279: the project's chats with no task, under its tasks. A chat
+             another chat started sits right under it, a step in per level, with
+             the Cleanup tab's guide line per level (task 258). -->
+        @if (b.chats.length) {
+          <div class="hint sm group-label">Chats with no task</div>
+          @for (c of b.chats; track c.sessionId) {
+            <div class="task nest-in" [class.nest-host]="c.depth" [style.--depth]="c.depth || 0">
+              <app-nest-guides [depth]="c.depth" />
+              <div class="r1"><app-chat-name [title]="c.title" tip /></div>
+              @if (c.agent) { <div class="r2"><app-agent-state [live]="c.agent" /></div> }
+            </div>
+          }
         }
       </div>
     } @else {

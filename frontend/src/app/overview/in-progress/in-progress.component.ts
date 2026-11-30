@@ -5,14 +5,19 @@ import { TooltipModule } from 'primeng/tooltip';
 import { Popover } from 'primeng/popover';
 import { StoreService } from '../../services/store.service';
 import { ConfigService } from '../../services/config.service';
-import { InProgressProject, InProgressResponse, InProgressTask, PlanResponse, RecentlyDoneTask } from '../../services/models';
+import { ChatsVisibilityService } from '../../services/chats-visibility.service';
+import { InProgressProject, InProgressResponse, InProgressTask, PlanChat, PlanResponse, RecentlyDoneTask } from '../../services/models';
 import { TaskChipComponent } from '../../shared/task-chip/task-chip.component';
 import { FlagComponent } from '../../shared/flag/flag.component';
 import { AgentStateComponent } from '../../shared/agent-state/agent-state.component';
 import { TaskSquaresComponent } from '../../shared/task-squares/task-squares.component';
 import { ProjectLogoComponent } from '../../shared/project-logo/project-logo.component';
 import { QuickLookComponent } from '../../plan/quick-look/quick-look.component';
+import { NestGuidesComponent } from '../../shared/nest-guides/nest-guides.component';
 import { WhenGroup, groupByWhen } from '../../plan/recently-done/when';
+import { shownChats } from '../../plan/chats';
+import { ChatNameComponent } from '../../shared/chat-name/chat-name.component';
+import { ChatsToggleComponent } from '../../shared/chats-toggle/chats-toggle.component';
 
 // The top of the All tab (task 265): one box per project, so the owner sees what
 // is moving everywhere without going from Plan tab to Plan tab.
@@ -28,21 +33,33 @@ import { WhenGroup, groupByWhen } from '../../plan/recently-done/when';
 //   · a box in the grid for any project with a chat reporting on one of its
 //     tasks, or a task closed this week or last week (the strip's own week
 //     labels and Settings → week start);
-//   · first the projects with a reporting chat, by their newest agent event;
-//     then by their newest close; ties in registry order;
-//   · inside a box, tasks with a reporting chat first (newest event first), then
-//     the rest in the Plan's order;
+//   · first the projects with a reporting chat, newest first by when a chat's
+//     current state began; then by their newest close; ties in registry order;
+//   · inside a box, tasks with a reporting chat first (the same newest first),
+//     then the rest in the Plan's order;
+//   "When its current state began" is the record's `since`, never its last event
+//   (`at`): quitting the app ends every chat's process at once and rewrites every
+//   record's `at` to that minute, which put every box with a chat at the same
+//   "newest" time (audit, 2026-11-27; core/chats-without-task.mjs withLive says
+//   the same for the engine's own order);
 //   · a project whose tasks are all OLD CLAIMS — no chat reporting, nothing
 //     closed this week or last — is folded into one line under the grid, its box
 //     shown only on "show" (owner, 2026-11-22: in the grid they took half the
 //     boxes and buried the live ones; on 2026-11-21 ten of fifteen claims were
 //     47–147 days old).
+//
+// Under a box's tasks, its chats with no task (task 279): a small "Chats with
+// no task" label, then one two-line row per chat — the chat icon and its title;
+// its agent line. The same list as the project's Plan tab band (../../plan/chats
+// says which are shown). A chat counts as a reporting chat for the rules above,
+// so a project whose only work is a chat gets a box in the grid rather than a
+// place in "nothing in progress".
 
 const RECENT = new Set(['Today', 'Yesterday', 'This week', 'Last week']);
 // A chat that is reporting what it does. Archived, deleted and "no live signal"
 // say nothing about now; someone else's claim (agent null) runs elsewhere.
-const reporting = (t: InProgressTask) => !!t.agent && !['archived', 'deleted', 'unknown'].includes(t.agent.state);
-const lastEvent = (t: InProgressTask) => t.agent?.at ?? t.agent?.since ?? 0;
+const reporting = (t: InProgressTask | PlanChat) => !!t.agent && !['archived', 'deleted', 'unknown'].includes(t.agent.state);
+const stateSince = (t: InProgressTask | PlanChat) => t.agent?.since ?? 0;
 const DAY = 864e5;
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
@@ -53,6 +70,8 @@ export interface StripGroup { label: string; first: RecentlyDoneTask & { note: s
 export interface InProgressBox {
   slug: string; label: string;
   tasks: InProgressTask[];
+  /** Its chats with no task that the page shows (task 279), newest first. */
+  chats: PlanChat[];
   groups: WhenGroup[];
   strip: StripGroup[];
   live: boolean;
@@ -68,13 +87,17 @@ const range = (days: number[]) => {
 
 @Component({
   selector: 'app-overview-in-progress',
-  imports: [NgTemplateOutlet, Skeleton, TooltipModule, Popover, TaskChipComponent, FlagComponent, AgentStateComponent, TaskSquaresComponent, ProjectLogoComponent, QuickLookComponent],
+  imports: [NgTemplateOutlet, Skeleton, TooltipModule, Popover, TaskChipComponent, FlagComponent, AgentStateComponent, TaskSquaresComponent, ProjectLogoComponent, QuickLookComponent, NestGuidesComponent, ChatNameComponent, ChatsToggleComponent],
   templateUrl: './in-progress.component.html',
   styleUrl: './in-progress.component.scss',
 })
 export class InProgressComponent {
   private store = inject(StoreService);
   private cfg = inject(ConfigService);
+  // The "Chats" switch (task 279, shared/chats-toggle) — one setting with the
+  // Plan tab's. Off: no box shows chat rows, and a project whose only work is
+  // chats is quiet again.
+  private chatsShown = inject(ChatsVisibilityService).shown;
   selectProject = output<string>();
   openTask = output<{ slug: string; id: string }>();
 
@@ -103,13 +126,13 @@ export class InProgressComponent {
 
   /** The grid: projects with a reporting chat or a recent close. */
   boxes = computed(() => {
-    const newestEvent = (b: InProgressBox) => Math.max(0, ...b.tasks.filter(reporting).map(lastEvent));
+    const newestSince = (b: InProgressBox) => Math.max(0, ...[...b.tasks, ...b.chats].filter(reporting).map(stateSince));
     const newestClose = (b: InProgressBox) => b.groups[0]?.tasks[0]?.doneDate ?? '';
     return this.all()
       .map((b, i) => ({ b, i }))
       .filter(({ b }) => b.live || b.recent)
       .sort((x, y) => Number(y.b.live) - Number(x.b.live)
-        || (x.b.live ? newestEvent(y.b) - newestEvent(x.b) : newestClose(y.b).localeCompare(newestClose(x.b)))
+        || (x.b.live ? newestSince(y.b) - newestSince(x.b) : newestClose(y.b).localeCompare(newestClose(x.b)))
         || x.i - y.i)
       .map(({ b }) => b);
   });
@@ -127,24 +150,26 @@ export class InProgressComponent {
   showOld = signal(false);
 
   /** Projects with nothing in progress and nothing closed this week or last — their own section (task 271). */
-  quiet = computed(() => this.all().filter((b) => !b.live && !b.recent && !b.tasks.length));
+  quiet = computed(() => this.all().filter((b) => !b.live && !b.recent && !b.tasks.length && !b.chats.length));
   /** Projects the server could not read — named, never silently left out. */
   unreadable = computed(() => (this.data()?.projects ?? []).filter((p) => p.error));
 
   claimedLine(b: InProgressBox) { return b.claimedDays.length ? `claimed ${range(b.claimedDays)} ago` : ''; }
 
   private boxOf(p: InProgressProject): InProgressBox {
-    const groups = groupByWhen(p.recent ?? [], new Date(), this.weekStart());
+    const now = new Date();
+    const groups = groupByWhen(p.recent ?? [], now, this.weekStart());
     const progress = p.progress ?? [];
-    const live = progress.filter(reporting).sort((a, b) => lastEvent(b) - lastEvent(a));
+    const live = progress.filter(reporting).sort((a, b) => stateSince(b) - stateSince(a));
     const tasks = [...live, ...progress.filter((t) => !reporting(t))];
+    const chats = this.chatsShown() ? shownChats(p.chats, now, this.weekStart()) : [];
     const claimedDays = progress
       .map((t) => (t.claimedAt ? Math.floor((Date.now() - Date.parse(t.claimedAt)) / DAY) : NaN))
       .filter(Number.isFinite);
     return {
-      slug: p.slug, label: p.label, tasks, groups,
+      slug: p.slug, label: p.label, tasks, chats, groups,
       strip: groups.map((g) => ({ label: g.label, first: g.tasks[0], rest: g.tasks.slice(1) })),
-      live: live.length > 0,
+      live: live.length > 0 || chats.some(reporting),
       recent: groups.some((g) => RECENT.has(g.label)),
       claimedDays,
     };

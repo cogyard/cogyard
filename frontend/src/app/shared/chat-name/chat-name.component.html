@@ -1,0 +1,8 @@
+<ng-template #icon><img class="chat-ico" src="assets/chat.svg" alt="" aria-hidden="true" [pTooltip]="iconTip()" tooltipPosition="top" /></ng-template>
+@if (layout() === 'card') {
+  <div class="pc-head"><ng-container *ngTemplateOutlet="icon" /></div>
+  <div class="pc-title">{{ name() }}</div>
+} @else {
+  <ng-container *ngTemplateOutlet="icon" />
+  <span class="cn-title" [pTooltip]="tip() ? name() : undefined" tooltipPosition="top" [showDelay]="400">{{ name() }}</span>
+}

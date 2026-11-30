@@ -38,7 +38,7 @@ symlinkSync('../nowhere/gone.js', join(PROJ, 'bin', 'broken'));          // noth
 git('add', 'docs', '.cogyard/.gitignore', 'bin/real-link.md');
 git('commit', '-q', '-m', 'init');
 
-const { fileTree, readWorkFile } = await import('../server/files.mjs');
+const { fileTree, readWorkFile, wtDiff } = await import('../server/files.mjs');
 const byPath = (t) => new Map(t.files.map((f) => [f.path, f]));
 
 test('the plain listing marks links and always lists the task link', async () => {
@@ -96,4 +96,23 @@ test('an absolute target under the home folder prints as ~/…', async () => {
 
 test('a path THROUGH a link that leads outside stays refused', () => {
   assert.deepEqual(readWorkFile(PROJ, '.cogyard/tasks/001-a-task.md'), { forbidden: true });
+});
+
+// /api/wtdiff on a link row (task 282): the task link is untracked, so wtDiff
+// took the all-added path and read the folder it points at — EISDIR, a 500.
+// A link that isn't a plain file inside the worktree has an empty diff, and
+// nothing behind it is read.
+test('wtDiff answers a link that is not a plain file inside the worktree without reading it', async () => {
+  for (const rel of ['.cogyard/tasks', 'bin/docs-link', 'bin/out-file', 'bin/broken', '.cogyard/tasks/001-a-task.md']) {
+    assert.equal(await wtDiff(PROJ, rel), '', rel);
+  }
+});
+
+test('wtDiff still shows an untracked plain file inside the worktree as all added', async () => {
+  writeFileSync(join(PROJ, 'docs', 'new.md'), 'one\ntwo\n');
+  try {
+    assert.equal(await wtDiff(PROJ, 'docs/new.md'), '@@ -0,0 +1,2 @@\n+one\n+two');
+  } finally {
+    rmSync(join(PROJ, 'docs', 'new.md'), { force: true });
+  }
 });

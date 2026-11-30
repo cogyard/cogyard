@@ -64,12 +64,19 @@
 .more { flex: none; font-size: 11px; color: var(--app-fg-muted); padding-block: 2px; min-width: 6em; justify-content: center; }
 
 // One task, two lines. Tasks are told apart by a full line in --app-divider
-// with room either side (owner's pick, 2026-11-22: option 2, shade "2c").
+// with room either side (owner's pick, 2026-11-22: option 2, shade "2c"). Top
+// and bottom padding only: a started chat's row steps in with the shared
+// .nest-in (styles.scss), which a padding shorthand here would undo.
 .task {
   display: flex; flex-direction: column; gap: var(--app-space-1); min-width: 0;
-  padding: 9px 0 var(--app-space-3); border-top: 1px solid var(--app-divider);
+  padding-block: 9px var(--app-space-3); border-top: 1px solid var(--app-divider);
 }
-.tasks .task:first-child, .when-label + .task { border-top: 0; padding-top: var(--app-space-1); }
+.tasks .task:first-child, .group-label + .task { border-top: 0; padding-top: var(--app-space-1); }
+// A label over a group of rows: the closed-tasks panel's "Today", "This week"…,
+// and a box's "Chats with no task" (task 279) — text from .hint.sm. Space above
+// it only where rows come before it, so a label that opens its list sits at the
+// top with nothing to undo.
+.task + .group-label { margin-top: var(--app-space-3); }
 // A task in progress opens the Plan tab's quick look on a click (task 271), as
 // a Plan card does.
 .task.open-look { cursor: pointer; }
@@ -87,8 +94,6 @@
 .done-pop { width: min(460px, 80vw); max-height: 60vh; overflow-y: auto; }
 .pop-title { margin-bottom: var(--app-space-2); }
 .done-pop .title { color: var(--app-fg-dim); }
-.when-label { margin-top: var(--app-space-3); }
-.pop-title + .when-label { margin-top: 0; }
 
 .foot { margin: var(--app-space-3) 0 0; }
 // The Overview's "Outside any project … show" toggle (overview.component.scss .fold-toggle).

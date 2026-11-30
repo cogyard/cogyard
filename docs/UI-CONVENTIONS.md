@@ -230,12 +230,16 @@ a gold edge — not green: when it was green its pointed shape alone did not kee
 it apart from an Idle chip on the Graph, and releases are rare and meant to stand
 out (owner's pick, 2026-11-05). So no ref or flag wears a status hue.
 
-One sanctioned exception (owner's pick): the `caution` tone is SOLID
-construction-tape yellow on black, used only for the Plan card's "worktree
-missing" flag, and the card's striped border is drawn in the same two
-`--app-tone-caution*` values. It sits close to the Waiting yellow (ΔE 18), so
-the word and the black are what tell it apart. Do not reuse it for anything
-else.
+One sanctioned exception (owner's picks): the `caution` tone is SOLID
+construction-tape yellow on black, used for exactly two flags, and nothing
+else:
+- the Plan card's "worktree missing" — and the card's striped border is drawn
+  in the same two `--app-tone-caution*` values;
+- the Cleanup tab's "in use": a chat running or waiting on you, which
+  archiving would stop mid-turn.
+
+It sits close to the Waiting yellow (ΔE 18), so the word and the black are
+what tell it apart. Do not reuse it for anything else.
 
 `app-task-chip show="status"` splits the closed bucket back into its three
 statuses — DONE (grey, darker text), ENOUGH (lighter grey), OBSOLETE (no fill, an

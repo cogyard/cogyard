@@ -12,6 +12,9 @@ import { tasksDirOf } from './tasks-dir.mjs';
 import { liveForTask, claimedByOther, cachedUser } from './live-state.mjs';
 import { whoAmI } from './close.mjs';
 import { validateTasks } from './validate.mjs';
+import { annotateWorktree } from './overview.mjs';
+import { resolveAxes } from './axes.mjs';
+import { onBackgroundThread } from './background.mjs';
 
 function loadProject(projectPath) {
   const tasksDir = tasksDirOf(projectPath);
@@ -91,7 +94,9 @@ function resolveStorePath(tasksDir) {
 // tasksDir is optional so existing callers keep working; pass it to get the
 // file-provenance fields (task 132 — where each task file actually lives, which
 // nothing in the portal could say while `file` was a bare basename).
-function tasksToData(tasks, tasksDir) {
+// `live: false` leaves each task's `live` null, for a caller that reads the
+// agent states itself (projectTasks, below).
+function tasksToData(tasks, tasksDir, { live = true } = {}) {
   const storePath = resolveStorePath(tasksDir);
   const user = cachedUser(whoAmI);
   // Each task's schema errors (task 217) — the check `cogyard tasks validate`
@@ -114,7 +119,7 @@ function tasksToData(tasks, tasksDir) {
     claimedByName: t.derived?.claimedByName,
     // What the agent on it is doing right now (task 202) — only on this
     // machine's own claims; someone else's claim shows their name instead.
-    live: liveForTask(t.frontmatter, { user }),
+    live: live ? liveForTask(t.frontmatter, { user }) : null,
     claimedByOther: claimedByOther(t.frontmatter, user),
     stale: !!t.derived?.stale,
     ready: !!t.derived?.ready,
@@ -127,4 +132,28 @@ function tasksToData(tasks, tasksDir) {
   }));
 }
 
-export { loadProject, computeStaleMap, loadProjectAsync, tasksToData };
+// GET /api/tasks: one project's tasks as the Tasks tab and every task chip read
+// them, with their worktrees and `[#N]` commits (annotateWorktree), and the
+// resolved label axes (task 096). In the portal it runs on the background
+// thread (core/background.mjs, task 280): reading the store, the staleness git
+// calls, and annotateWorktree's synchronous git (every ref's log, the worktree
+// list) held the request thread 140–190ms on every load, and the All page
+// loads one per project at once.
+//
+// Each task's agent state (`live`) is read here, on the calling thread, after
+// the list comes back: it is a cached file read, and on the background thread
+// it would ask the agent app for each chat's status, one read of the app's
+// whole chat list at a time (the portal's main thread answers them from the
+// cache the chats-list build fills).
+async function projectTasks(proj) {
+  const view = await onBackgroundThread('projectTasks', { slug: proj.slug }, () => projectTasksInline(proj));
+  const user = cachedUser(whoAmI);
+  for (const t of view.tasks) t.live = liveForTask(t.fm, { user });
+  return view;
+}
+async function projectTasksInline(proj) {
+  const { tasks, tasksDir } = await loadProjectAsync(proj.path);
+  return { tasks: annotateWorktree(tasksToData(tasks, tasksDir, { live: false }), proj), axes: resolveAxes(proj.path) };
+}
+
+export { loadProject, computeStaleMap, loadProjectAsync, tasksToData, projectTasks, projectTasksInline };

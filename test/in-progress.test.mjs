@@ -3,17 +3,21 @@
 // done strip's newest 10, with no rules of their own.
 //
 // COGYARD_HOME is redirected to a throwaway dir BEFORE importing core, so the
-// live agent state is read from there, never from the real ~/.cogyard.
+// live agent state is read from there, never from the real ~/.cogyard. The
+// Claude driver is pinned, with a throwaway HOME holding a fake app chat list,
+// so a box's chats with no task (task 279) have something in them to compare.
 
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, utimesSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, utimesSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 
-const HOME = mkdtempSync(join(tmpdir(), 'cogyard-in-progress-'));
+const HOME = realpathSync(mkdtempSync(join(tmpdir(), 'cogyard-in-progress-')));
 process.env.COGYARD_HOME = HOME;
+process.env.COGYARD_DRIVER = 'claude';
+process.env.HOME = join(HOME, 'user');
 after(() => rmSync(HOME, { recursive: true, force: true }));
 
 const { inProgressAll, PROGRESS_FIELDS, RECENT_LIMIT } = await import('../core/in-progress.mjs');
@@ -57,6 +61,30 @@ test('a box holds the Plan\'s in-progress tasks and the newest 10 closed — the
   assert.deepEqual(box.progress.map((t) => t.id), plan.groups.progress);
   for (const t of box.progress) for (const k of PROGRESS_FIELDS) assert.deepEqual(t[k], plan.tasks[t.id][k] ?? null, `${t.id}.${k}`);
   assert.deepEqual(box.recent, await recentlyDone(p, RECENT_LIMIT));
+});
+
+test('a box\'s chats with no task are the Plan\'s own list — the same chats, the same rows (task 279)', async () => {
+  const p = project('delta');
+  p.task('001-a.md', 'id: 1\ntitle: Open\nstatus: OPEN');
+  writeFileSync(join(HOME, 'projects.json'), JSON.stringify([{ slug: 'delta', path: p.path, label: 'delta' }]));
+  // Two open chats in the project's folder, in the fake app's list, each with
+  // a hook record; one started by the other.
+  const app = join(process.env.HOME, 'Library', 'Application Support', 'Claude', 'claude-code-sessions', 'acct');
+  mkdirSync(app, { recursive: true });
+  const chat = (id, title, extra = {}) => writeFileSync(join(app, `local_${id}.json`), JSON.stringify({
+    sessionId: `local_${id}`, cliSessionId: id, title, cwd: p.path, isArchived: false, lastActivityAt: Date.now() - 60_000, ...extra,
+  }));
+  chat('research', 'Research the options');
+  chat('follow-up', 'Follow up on the options', { spawnedFrom: { sessionId: 'local_research' } });
+  const { recordEvent, LIVE_DIR } = await import('../core/live-state.mjs');
+  recordEvent({ session: 'research', agent: null, state: 'stopped' }, 'claude', { dir: LIVE_DIR, now: Date.now() - 30_000 });
+  recordEvent({ session: 'follow-up', agent: null, state: 'working' }, 'claude', { dir: LIVE_DIR, now: Date.now() - 20_000 });
+
+  const plan = await planFor(p, [p]);
+  const [box] = await inProgressAll([p]);
+  assert.deepEqual(plan.chats.map((c) => [c.sessionId, c.depth, c.agent.state]), [['research', 0, 'stopped'], ['follow-up', 1, 'working']]);
+  assert.deepEqual(box.chats, plan.chats);
+  assert.deepEqual(plan.groups.progress, [], 'beside the groups, never in them');
 });
 
 test('a kept box is served until the project changes; a closed task shows on the next call', async () => {

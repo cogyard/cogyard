@@ -14,7 +14,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, realpathSync, rmSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -26,7 +26,7 @@ const COGYARD_TMP = mkdtempSync(join(tmpdir(), 'cy-cleanup-home-'));
 process.env.COGYARD_HOME = COGYARD_TMP;
 after(() => rmSync(COGYARD_TMP, { recursive: true, force: true }));
 
-const { chatArchiveReadiness, workedTasks, actionFor, rankChatsForTask, chatForWorktree, removeWorktree } = await import('../core/cleanup.mjs');
+const { chatArchiveReadiness, workedTasks, actionFor, rankChatsForTask, chatForWorktree, removeWorktree, holdChatsInUse } = await import('../core/cleanup.mjs');
 const { allWorktreeCandidates, worktreeCandidate } = await import('../core/sessions-audit.mjs');
 
 const done = { status: 'DONE', done: true };
@@ -77,6 +77,42 @@ test('a chat that worked on no task is READY — even if it looked some up', () 
   assert.match(r.reason, /worked on no task/);
   const r2 = chatArchiveReadiness({ taskIds: [] }, statuses({}), noLiveWorktrees);
   assert.equal(r2.ready, true);
+});
+
+// --- a chat in use (task 279) ---------------------------------------------------
+
+// A Cleanup row as projectCleanup builds it, before the in-use pass.
+const useRow = (sessionId, readiness) => ({ sessionId, title: sessionId, ...readiness });
+const states = (map) => (id) => (map[id] ? { state: map[id], since: 1, at: 1, session: id } : null);
+
+test('a chat that worked on no task reads "in use" while running or waiting on you, and "ready" once idle', () => {
+  const free = () => chatArchiveReadiness(chat([]), statuses({}), noLiveWorktrees);
+  const rows = holdChatsInUse(
+    [useRow('running', free()), useRow('waiting', free()), useRow('idle', free()), useRow('bg', free()), useRow('err', free()), useRow('quiet', free())],
+    states({ running: 'working', waiting: 'needs', idle: 'stopped', bg: 'background', err: 'error' }),
+  );
+  const by = Object.fromEntries(rows.map((r) => [r.sessionId, r]));
+  assert.deepEqual([by.running.ready, by.running.reason], [false, 'in use — running']);
+  assert.deepEqual([by.waiting.ready, by.waiting.reason], [false, 'in use — waiting on you']);
+  assert.deepEqual(by.running.waitingOn, [{ inUse: 'working', why: 'in use — running' }]);
+  for (const id of ['idle', 'bg', 'err', 'quiet']) assert.equal(by[id].ready, true, `${id} is not in use`);
+  assert.equal(by.idle.agent.state, 'stopped', 'every row carries its live state');
+  assert.equal(by.quiet.agent, null);
+});
+
+test('in use leads the reason when the chat is held for other things too', () => {
+  const r = holdChatsInUse([useRow('c', chatArchiveReadiness(chat(['118']), statuses({ 118: open }), noLiveWorktrees))], states({ c: 'working' }))[0];
+  assert.equal(r.reason, 'in use — running; waiting on #118');
+});
+
+test('a parent waits on a chat it started that is in use; only ready chats count as archivable', () => {
+  const free = () => chatArchiveReadiness(chat([]), statuses({}), noLiveWorktrees);
+  const rows = [useRow('top', free()), { ...useRow('child', free()), parentSessionId: 'top' }];
+  holdChatsInUse(rows, states({ child: 'working' }));
+  holdParentsOnChildren(rows);
+  assert.deepEqual(rows.map((r) => r.ready), [false, false]);
+  assert.match(rows[0].reason, /chat "child"/);
+  assert.equal(rows.filter((r) => r.ready).length, 0, 'totalArchivable counts ready rows only (cleanupReport)');
 });
 
 test('a worked task whose worktree is still on disk holds the chat', () => {
@@ -500,4 +536,40 @@ test('a dirty worktree on a pushed branch stays DIRTY — PUSHED never loosens t
   const res = await removeWorktree({ repoPath: fx.repo, worktreePath: wt, branch: 'dirty' });
   assert.equal(res.ok, false);
   assert.ok(existsSync(wt));
+});
+
+// --- locked worktrees: is anyone still in there? (task 148) ------------------
+// The lock reason's pid is asked of `ps`; when it is gone, one `lsof` over every
+// process (kept 5s) says whether anything still works inside the worktree. Both
+// are awaited since task 280, so the portal answers other requests meanwhile.
+// The lsof test runs first: its answer is kept 5s, and a later test's fresh
+// worktrees are in no earlier answer.
+
+const lsofRuns = spawnSync('lsof', ['-v'], { stdio: 'ignore' }).error == null;
+const lock = (fx, path, pid) => git(fx.repo, 'worktree', 'lock', '--reason', `claude session x (pid ${pid} start then)`, path);
+
+test('locked, its pid gone: LIVE while a process still works inside it, LOCKED when nothing does', { skip: !lsofRuns && 'lsof is not available' }, async (t) => {
+  const fx = fixture();
+  const occupied = branchWorktree(fx, 'occupied');
+  const empty = branchWorktree(fx, 'empty');
+  lock(fx, occupied, 999999); // no such process
+  lock(fx, empty, 999999);
+  const inside = spawn('sleep', ['30'], { cwd: occupied, stdio: 'ignore' });
+  t.after(() => { inside.kill(); rmSync(fx.root, { recursive: true, force: true }); });
+  // Both judged at once, as the report does: they share one lsof run.
+  const [a, b] = await Promise.all([rowFor(fx, occupied), rowFor(fx, empty)]);
+  assert.equal(a.verdict, 'LIVE');
+  assert.match(a.detail, /a running process is working inside it/);
+  assert.equal(b.verdict, 'LOCKED');
+});
+
+test('locked by a process that is still running → LIVE, in the report and the single check', async (t) => {
+  const fx = fixture();
+  t.after(() => rmSync(fx.root, { recursive: true, force: true }));
+  const wt = branchWorktree(fx, 'held');
+  lock(fx, wt, process.pid);
+  const row = await rowFor(fx, wt);
+  assert.equal(row.verdict, 'LIVE');
+  assert.equal(row.detail, `locked by running pid ${process.pid}`);
+  assert.equal(await verdictOf(fx, wt), 'LIVE');
 });

@@ -8,10 +8,22 @@
       @for (f of filters; track f.key) {
         <button class="btn-toggle" [class.on]="isOn(f.key)" (click)="toggle(f.key)" [pTooltip]="f.rule" tooltipPosition="bottom">{{ f.label }}</button>
       }
+      <!-- Task 279: show or hide the chats with no task (shared with the All
+           tab), in a group of its own after the filters (owner, 2026-11-28). -->
+      <span class="eyebrow show-label">Show</span>
+      <app-chats-toggle [hiddenBy]="chatsHiddenBy()" />
     </div>
 
     @if (p.groups.progress.length) {
       <ng-container *ngTemplateOutlet="flat; context: { $implicit: 'progress', title: 'In progress', ids: p.groups.progress }" />
+    }
+    @if (chats().length) {
+      <section class="band">
+        <ng-container *ngTemplateOutlet="head; context: { $implicit: 'chats', title: 'Chats with no task', n: chats().length }" />
+        <div class="cards">
+          @for (c of chats(); track c.sessionId) { <app-plan-chat-card [chat]="c" /> }
+        </div>
+      </section>
     }
     @if (p.groups.can.length) {
       <ng-container *ngTemplateOutlet="flat; context: { $implicit: 'can', title: 'Can start', ids: p.groups.can }" />
@@ -28,7 +40,7 @@
     @if (p.parked.length) {
       <ng-container *ngTemplateOutlet="flat; context: { $implicit: 'parked', title: 'Parked', ids: p.parked }" />
     }
-    @if (!p.groups.progress.length && !p.groups.can.length && !count(p.groups.dep) && !count(p.groups.other) && !p.groups.look.length && !p.parked.length) {
+    @if (nothingOpen()) {
       <p class="hint">Nothing open.</p>
     }
   </div>

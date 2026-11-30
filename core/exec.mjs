@@ -33,6 +33,11 @@ function gitIdentityFlags(cwd) {
 function findRepoRoot(start = process.cwd()) {
   return tryExec('git rev-parse --show-toplevel', { cwd: start });
 }
+// The same question without blocking, for the reports the portal answers
+// (task 280: the Cleanup report's synchronous git froze every other request).
+function findRepoRootP(start = process.cwd()) {
+  return gitP(['rev-parse', '--show-toplevel'], start);
+}
 
 // Walk up from `start` to the nearest project's task directory. Which of the
 // two link names a project uses is core/tasks-dir.mjs's call (task 160).
@@ -73,4 +78,4 @@ function defaultBranchSync(repo) {
   return null;
 }
 
-export { tryExec, execLoud, gitIdentityArgs, gitIdentityFlags, findRepoRoot, findTasksDir, gitP, defaultBranch, defaultBranchSync };
+export { tryExec, execLoud, gitIdentityArgs, gitIdentityFlags, findRepoRoot, findRepoRootP, findTasksDir, gitP, defaultBranch, defaultBranchSync };

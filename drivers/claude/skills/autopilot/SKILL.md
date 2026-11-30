@@ -23,11 +23,13 @@ for the run:
 2. **A worker's half.** Start one rehearsal chat exactly as §2 starts a worker, its brief
    carrying §2's bans. Its brief: make a worktree named `autopilot-rehearsal`, run the worktree
    setup hook in it, make one empty commit, push the branch to origin, leave the worktree with
-   ExitWorktree (`keep`), and report every command that asked for permission. It claims no task:
+   ExitWorktree (`keep`) as every worker does before its merge point (§2), and report every
+   command that asked for permission. It claims no task:
    a claim and release leave the task's branch and worktree recorded, and the real pickup then
    reads them as a worktree made outside the process.
 3. **The manager's half.** In this chat, run the commands §4 will run, against the rehearsal
-   branch: enter its worktree (EnterWorktree with its path), `git fetch origin main`, an empty
+   branch: enter its worktree (EnterWorktree with its path — this works only because the worker
+   left it; a worktree a chat is still inside is locked to that chat), `git fetch origin main`, an empty
    commit of your own, `git rebase --force-rebase main` (it replays every commit even though
    main hasn't moved, so it really rewrites the branch the worker already pushed, as a real
    merge's rebase does), the project's build, `git push --force-with-lease origin <branch>` (the
@@ -99,7 +101,14 @@ a helper agent inside the manager's chat, which can't make a worktree. Start it:
 
 Its brief: run `pickup-task` for its task from the start, with the owner's answers and any slot
 assigned to it, push the task's branch to origin (`pickup-task` never pushes, and an unpushed
-branch is lost with its worktree), and stop at the merge point. A question nobody asked stops that chat; it reports
+branch is lost with its worktree), leave the worktree with ExitWorktree (`keep`), and stop at the
+merge point. Leaving is not optional. A chat inside a worktree holds a lock on it
+(`git worktree list --porcelain` shows `locked claude session … (pid N)`) for as long as the chat
+stays open, which is days. While it stands, the manager's EnterWorktree into that worktree is
+refused (§4), and the Cleanup tab reads the worktree LIVE long after its task is merged and
+closed. `keep` leaves the worktree and its branch on disk; only the lock goes. In the normal flow
+a task's own chat leaves at `merge-to-main` step 4, but here the manager merges, so the worker
+leaves before it stops. A question nobody asked stops that chat; it reports
 the question and never guesses. Everything the manager tells a chat after that goes to it as a
 message. In a serial chain the brief also answers the one stop every queued task would make:
 `cogyard tasks conflicts` will report a conflict with the unmerged task before it in the shared
@@ -173,7 +182,11 @@ time; the next one starts only when the one before has passed its after-merge ch
 2. **The manager merges.** First take the task's claim from its chat, from the main checkout:
    `cogyard env claim <task file> <session-id> --force` (the task's chat reported ready and has
    stopped). The hooks refuse EnterWorktree into a task's worktree, and edits to its task file,
-   from any chat but the one holding the claim. Then enter the task's worktree (EnterWorktree with its path) and run
+   from any chat but the one holding the claim. Then enter the task's worktree (EnterWorktree with its path)
+   — if that is refused because another chat still holds the worktree (a worker that didn't
+   leave), message that chat to leave with ExitWorktree (`keep`), check that
+   `git worktree list --porcelain` no longer shows it `locked`, then enter; never unlock it by
+   hand, the lock is that chat's — and run
    `merge-to-main` from there, the normal way — steps 1–3 on the branch, then ExitWorktree
    (`keep`) and the rest from the main checkout — without step 9 (push main) and step 10 (close),
    which wait for the end of the run. Step 3 runs: every branch is pushed to origin. Its answers:
@@ -211,6 +224,13 @@ naming the task for merging at the merge point is their "merge it"), and 10c run
 `cogyard tasks close <id>`. Never ask the owner anything here. A close that refuses leaves that
 task OPEN with its claim; the report says, one line per reason, what is left and whose it is.
 
-The final report: each task closed or still open (and why), every branch pushed, and that local
-main holds the merges and is not pushed — pushing main is the owner's (`git push origin main`).
+**No worktree of the run is left locked.** Before the final report, run
+`git worktree list --porcelain`: none of the run's task worktrees may still show `locked`. One
+that does belongs to a chat that never left it. Message that chat to leave with ExitWorktree
+(`keep`), and check again. Left locked, the worktree reads LIVE in the Cleanup tab for as long
+as its chat stays open.
+
+The final report: each task closed or still open (and why), every branch pushed, that every
+worktree of the run is unlocked, and that local main holds the merges and is not pushed —
+pushing main is the owner's (`git push origin main`).
 Then the rehearsal's worktree and branches, with the commands that remove them.

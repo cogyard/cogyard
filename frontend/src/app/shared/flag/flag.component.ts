@@ -14,8 +14,11 @@ import { Component, booleanAttribute, input } from '@angular/core';
 //                     not the problem red
 //            neutral  a plain fact (LOCKED, MAIN, local, off, the waiting reason)
 //            info     worth noticing, not a problem
-//            caution  construction tape: held, but nowhere to work on it
-//                     (Plan's "worktree missing", task 189) — yellow/black
+//            caution  construction tape — yellow/black, for exactly two flags
+//                     (docs/UI-CONVENTIONS.md): the Plan's "worktree missing"
+//                     (held, but nowhere to work on it, task 189) and
+//                     Cleanup's "in use" (a chat archiving would stop
+//                     mid-turn, task 279)
 //          Pale tints from --app-tone-* (styles.scss), checked for red-green
 //          colour blindness there. The four status hues are NOT tones: a flag
 //          never says anything about a task's status.

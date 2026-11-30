@@ -73,3 +73,39 @@ describe('PlanComponent — the Autopilot filter (task 239)', () => {
     expect(dimmed(planTab(plan(['1']), false))).toEqual([]);
   });
 });
+
+// The "Chats with no task" band (task 279), on a project with no open task and
+// one chat, idle ten minutes.
+describe('PlanComponent — the chats band (task 279)', () => {
+  beforeEach(() => localStorage.removeItem('cogyard-show-chats'));
+  const NOW = Date.now();
+  const onlyAChat = (): PlanResponse => ({
+    slug: SLUG, label: SLUG, parked: [], problems: [], axes: [], tasks: {},
+    groups: { progress: [], can: [], dep: [], other: [], look: [] },
+    chats: [{ sessionId: 'c', title: 'Research', lastActivityAt: new Date(NOW - 600_000).toISOString(),
+      agent: { driver: 'claude', state: 'stopped', since: NOW - 600_000, at: NOW - 600_000, autopilot: false, session: 'c', canOpen: true } }],
+  }) as unknown as PlanResponse;
+
+  it('shows the chat, so the page is not "Nothing open."', () => {
+    const c = planTab(onlyAChat(), false);
+    expect(c.chats().map((x) => x.sessionId)).toEqual(['c']);
+    expect(c.nothingOpen()).toBe(false);
+  });
+
+  it('with a "Show only" filter on: no band, and the "Chats" switch is told why (owner, 2026-11-28: option 1)', () => {
+    const c = planTab(onlyAChat(), false);
+    expect(c.chatsHiddenBy()).toBeNull();
+    c.toggle('me');
+    expect(c.chats()).toEqual([]);
+    expect(c.chatsHiddenBy()).toContain('"Show only" filter is on');
+    c.toggle('me');
+    expect(c.chats().map((x) => x.sessionId)).toEqual(['c']);
+  });
+
+  it('with the "Chats" switch off: no band, and "Nothing open."', () => {
+    localStorage.setItem('cogyard-show-chats', '0');
+    const c = planTab(onlyAChat(), false);
+    expect(c.chats()).toEqual([]);
+    expect(c.nothingOpen()).toBe(true);
+  });
+});

@@ -13,6 +13,9 @@ import { ApiService } from '../services/api.service';
 import { StoreService } from '../services/store.service';
 import { GitRefComponent } from '../shared/git-ref/git-ref.component';
 import { TaskChipComponent } from '../shared/task-chip/task-chip.component';
+import { AgentStateComponent } from '../shared/agent-state/agent-state.component';
+import { NestGuidesComponent } from '../shared/nest-guides/nest-guides.component';
+import { ChatNameComponent } from '../shared/chat-name/chat-name.component';
 import { CleanupChat, CleanupItem, CleanupProject, CleanupReport } from '../services/models';
 
 // How a chat worked on a task (core/cleanup.mjs workedTasks), as the single
@@ -64,7 +67,7 @@ const WORKED_BY_WORDS: Record<string, string> = {
 // worktree is removed.
 @Component({
   selector: 'app-cleanup',
-  imports: [FormsModule, TableModule, Checkbox, Dialog, Skeleton, FlagComponent, Tooltip, GitRefComponent, TaskChipComponent],
+  imports: [FormsModule, TableModule, Checkbox, Dialog, Skeleton, FlagComponent, Tooltip, GitRefComponent, TaskChipComponent, AgentStateComponent, NestGuidesComponent, ChatNameComponent],
   templateUrl: './cleanup.component.html',
   styleUrl: './cleanup.component.scss',
 })
@@ -270,17 +273,24 @@ export class CleanupComponent {
   // Task 258: a parent chat also waits on a chat it started that is still
   // held. The badge counts those ("waiting on #4, 2 chats") — the chats
   // themselves are the rows right under it, and the tooltip names them.
+  //
+  // Task 279: a chat running or waiting on you is "in use" — that wins the
+  // badge, in the caution tone: archiving would stop it mid-turn. The owner
+  // kept that tone (2026-11-28), and docs/UI-CONVENTIONS.md names it as the
+  // tone's second sanctioned use. Its tooltip still names everything else it
+  // waits on.
   blockerKind(c: CleanupChat): string {
     if (c.ready) return 'ready';
+    if (c.waitingOn.some((w) => w.inUse)) return 'in use';
     if (this.heldByWorktrees(c).length) return 'worktree on disk';
     const tasks = c.waitingOn.filter((w) => w.taskId).map((w) => `#${w.taskId}`);
     const chats = c.waitingOn.filter((w) => w.chat).length;
     const parts = chats ? [...tasks, chats === 1 ? '1 chat' : `${chats} chats`] : tasks;
     return `waiting on ${parts.join(', ')}`;
   }
-  /** One guide line per level above a child chat (task 258): 0..depth-1. */
-  guides(c: CleanupChat): number[] {
-    return Array.from({ length: c.depth || 0 }, (_, i) => i);
+  statusTone(c: CleanupChat): FlagTone {
+    if (c.ready) return 'good';
+    return c.waitingOn.some((w) => w.inUse) ? 'caution' : 'warn';
   }
   heldByWorktrees(c: CleanupChat): string[] {
     return c.waitingOn.filter((w) => w.worktree).map((w) => w.worktree!);

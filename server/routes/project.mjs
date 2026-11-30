@@ -20,12 +20,10 @@ export async function handle(path, u, proj, res) {
   // owner's `cogyard publish` in a terminal; there is deliberately no POST.
   if (path === '/api/publish') return json(res, 200, await core.publishStatus(proj));
   if (path === '/api/tasks') {
-    const { tasks, tasksDir } = await core.loadProjectAsync(proj.path);
-    return json(res, 200, {
-      slug: proj.slug, label: proj.label,
-      tasks: core.annotateWorktree(core.tasksToData(tasks, tasksDir), proj),
-      axes: core.resolveAxes(proj.path), // task 096: resolved shared+project label axes
-    });
+    // core/project.mjs projectTasks: the tasks with their worktrees and commits,
+    // and the resolved label axes (task 096) — on the background thread (task 280).
+    const { tasks, axes } = await core.projectTasks(proj);
+    return json(res, 200, { slug: proj.slug, label: proj.label, tasks, axes });
   }
   // Task 120: everything the nightly jobs left for this project, behind the
   // Daily tab (owner, 2026-08-20). The briefs were briefly pinned above the task

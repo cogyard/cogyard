@@ -95,6 +95,22 @@ export interface PlanResponse {
   problems: PlanProblem[];
   /** The project's resolved label axes — the same rows /api/tasks sends; colour each card's tags (task 227). */
   axes: AxisRow[];
+  /** Open chats in the project that hold no task (task 279) — beside the groups, never in them. */
+  chats?: PlanChat[];
+}
+/** An open chat that holds no task and worked on none (task 279; the rule is core/chats-without-task.mjs's).
+ *  Sent newest first; idle ones up to 15 days back — the page keeps this week's and last week's. */
+export interface PlanChat {
+  sessionId: string;
+  title: string | null;
+  /** The later of the app's last activity and when the chat's current state began. */
+  lastActivityAt: string;
+  /** The chat's own live state, the same reading a claimed task's chat gets. */
+  agent: LiveState | null;
+  /** The chat that started this one, when the agent app records it (task 258). */
+  parentSessionId?: string | null;
+  /** Sent in Claude's sidebar order: a started chat right after its starter, `depth` +1 per level (owner, 2026-11-25). */
+  depth?: number;
 }
 
 // /api/recently-done (task 198) — the Plan tab's Recently done strip: up to 20
@@ -116,6 +132,8 @@ export interface InProgressProject {
   slug: string; label: string;
   progress?: InProgressTask[];
   recent?: RecentlyDoneTask[];
+  /** The Plan's own `chats` (task 279): the project's open chats that hold no task. */
+  chats?: PlanChat[];
   error?: string;
 }
 export interface InProgressResponse { projects: InProgressProject[]; }
@@ -614,9 +632,12 @@ export interface CleanupChat {
    *  it ran in is still on disk (task 152). */
   ready: boolean; reason: string;
   /** One entry per hold: a worked task (`taskId`), a worktree the chat ran
-   *  in that is still on disk (`worktree`), or a chat this one started that is
-   *  still held (`chat` + its `title`, task 258). */
-  waitingOn: { taskId?: string; worktree?: string; chat?: string; title?: string | null; why: string }[];
+   *  in that is still on disk (`worktree`), a chat this one started that is
+   *  still held (`chat` + its `title`, task 258), or the chat itself being in
+   *  use — running or waiting on you (`inUse`: its state, task 279). */
+  waitingOn: { taskId?: string; worktree?: string; chat?: string; title?: string | null; inUse?: string; why: string }[];
+  /** The chat's own live state (task 279), the same reading the Plan's agent line uses. */
+  agent?: LiveState | null;
   /** The chat that started this one, when the agent driver knows (task 258). */
   parentSessionId?: string | null;
   /** In the Chats list: 0 for a top-level chat, +1 per parent above it. */

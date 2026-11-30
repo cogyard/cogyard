@@ -4,6 +4,9 @@
 
 .plan { display: flex; flex-direction: column; gap: var(--app-space-5); }
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--app-space-2) var(--app-space-3); }
+// The "Chats" switch's own group after the filters (task 279; owner, 2026-11-28):
+// its "Show" label stands a step further off than the buttons stand apart.
+.show-label { margin-left: var(--app-space-4); }
 
 .band { display: flex; flex-direction: column; gap: var(--app-space-3); }
 .band-head { display: flex; align-items: baseline; gap: var(--app-space-3); }

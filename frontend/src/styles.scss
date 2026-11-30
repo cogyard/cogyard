@@ -46,6 +46,9 @@
   --app-space-4: 12px;
   --app-space-5: 16px;
   --app-space-6: 24px;
+  /* One nesting step: a chat sits this far in under the chat that started it
+     (.nest-guide below — the Cleanup tab's chats table and the All tab's rows). */
+  --app-nest-step: 20px;
 
   /* The topbar (title + pills + tabs). */
   --app-topbar-bg: #2f3338;        /* dark gray header */
@@ -197,10 +200,12 @@
      deutan 20 · 12. Contrast 5.3:1. */
   --app-tone-review:     #f9a8d4;
   --app-tone-review-fg:  #831843;
-  /* Caution — construction tape: work that is held but has nowhere to happen
-     (a claimed task whose worktree was removed, task 189). The Plan card's
-     striped border is drawn in the SAME two colours, so flag and border read
-     as one sign. Owner's pick, 2026-10-07. Contrast 8.5:1.
+  /* Caution — construction tape, for exactly two flags (docs/UI-CONVENTIONS.md):
+     work that is held but has nowhere to happen (a claimed task whose worktree
+     was removed, task 189; owner's pick, 2026-10-07), and Cleanup's "in use", a
+     chat archiving would stop mid-turn (task 279; owner's pick, 2026-11-28). The
+     Plan card's striped border is drawn in the SAME two colours, so flag and
+     border read as one sign. Contrast 8.5:1.
      THE ONE SOLID TONE: it breaks this block's pale-tint rule on purpose — it
      is ΔE 18 (normal vision) from the Waiting yellow --app-status-waiting, so
      the WORD and the black stripes are what keep it apart from a status. */
@@ -688,6 +693,61 @@ p-tabs.tab-box {
    it lives here rather than in either one's scoped stylesheet. */
 button.btn-link.lnk { font-size: 11.5px; }
 .lnk-ico { width: 11px; height: 11px; vertical-align: -1px; margin-right: 3px; }
+
+/* .pcard (tasks 198, 279) — the Plan tab's card: the box, and the lines in it,
+   that the task card (plan/plan-card) and the chat card (plan/plan-card/
+   chat-card) both are. Each card's host wears .pcard-host, the grid item in
+   the Plan's .cards grid; the card fills it, so a row of cards keeps one
+   height. What only a task card does — open on a click, its hover shadow, dim
+   under a filter, the "worktree missing" tape, the owner-step flag, the
+   squares — stays in plan-card.component.scss. The parts are scoped to .pcard:
+   other pages have a .pc-head of their own (the punchcard's). */
+.pcard-host { display: flex; min-width: 0; }
+.pcard {
+  position: relative; flex: 1; display: flex; flex-direction: column; gap: var(--app-space-2); min-width: 0;
+  padding: var(--app-space-3) var(--app-space-3) var(--app-space-4);
+  background: var(--app-surface); border: 1px solid var(--app-border); border-radius: 8px;
+}
+/* Top line (task 227): a task card's type icon, chip and tags, wrapping onto more
+   rows when there are many; a chat card's chat icon. */
+.pcard .pc-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--app-space-2); }
+/* The title: two lines, always two lines high, so cards in a row line up. */
+.pcard .pc-title {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  line-height: 1.3; min-height: 2.6em;
+}
+.pcard .pc-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--app-space-2); }
+
+/* .chat-ico (tasks 258, 279) — assets/chat.svg wherever a chat is named, drawn
+   by app-chat-name (shared/chat-name/): the Cleanup tab's two tables, the Plan
+   tab's chat cards, the All tab's chat rows. 14px, not the 12px of git-ref's
+   row glyphs: the tail is what makes it
+   a bubble rather than a rounded square, and below 14px it stops reading. */
+.chat-ico { width: 14px; height: 14px; flex: 0 0 auto; }
+
+/* .nest-guide (tasks 258, 279) — a chat another chat started sits one
+   --app-nest-step in per level under the chat that started it, with a guide line
+   per level, as in Claude's sidebar: the Cleanup tab's chats table and the All
+   tab's chat rows. One span per level above it (`--i` = 0..depth-1), drawn by
+   app-nest-guides (shared/nest-guides/) inside a positioned row; the lines run
+   the row's full height, so consecutive rows'
+   lines meet into one. --nest-pad is the row's own left padding where it has
+   one (the Cleanup table's cell), and +7px is half the 14px .chat-ico, so a
+   line lands under its starter's icon. */
+.nest-guide {
+  position: absolute; top: 0; bottom: 0;
+  left: calc(var(--nest-pad, 0px) + var(--i) * var(--app-nest-step) + 7px);
+  border-left: 1px solid var(--app-border);
+}
+/* .nest-host / .nest-in — the rest of a started chat's nesting, for the same
+   two places. .nest-host is the row or cell its guide lines run down
+   (positioned, so the lines take its full height); .nest-in is what steps in,
+   one --app-nest-step per level of `--depth`. On the All tab both are the row.
+   In the Cleanup table the cell is the host and the title line inside it steps
+   in: a cell's own padding belongs to the shared table (set through PrimeNG's
+   tokens, docs/UI-CONVENTIONS.md "Table density"). */
+.nest-host { position: relative; }
+.nest-in { padding-left: calc(var(--depth, 0) * var(--app-nest-step)); }
 
 /* .repo-pill (task 191) — "where this repo lives": LABEL → value in a white
    pill. ONE look for the origin link (app-origin-link: ORIGIN → owner/repo, or

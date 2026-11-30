@@ -43,7 +43,7 @@ export { resolveSwitches, switchDefaults, readProjectSwitches, switchProblems, v
 export { stripInlineComment, parseScalar, parseFrontmatter, readTaskFile, taskFromContent, listTaskFiles, loadTasks, computeDerived } from './frontmatter.mjs';
 export { CLAIMS_PATH, localClaim, setLocalClaim, recordReservation, clearReservation } from './claims.mjs';
 export { readRegistry, writeRegistry, makeProjectEntry, registerProject, unregisterProject, discoverProjects, findProject, formerSlugs, ledgerSlugResolver } from './registry.mjs';
-export { loadProject, computeStaleMap, loadProjectAsync, tasksToData } from './project.mjs';
+export { loadProject, computeStaleMap, loadProjectAsync, tasksToData, projectTasks } from './project.mjs';
 export { DEFAULT_DOC_GLOBS, DEFAULT_THRESHOLD, docDriftCandidates, taskDeclarations, hubPaths, areaFor, entryNamesDoc } from './doc-drift.mjs';
 export { BRIEFS_ROOT, HEARTBEATS_ROOT, DRIFT_ROOT, outputSlugs, briefsDir, heartbeatsDir, driftPath } from './job-output.mjs';
 export { listBriefFiles, parseBriefFile, leadParagraph, normalizeBrief, newestBrief, listBriefs, briefCount, briefSummary, normalizeHeartbeat, readHeartbeats } from './briefs.mjs';
@@ -52,6 +52,7 @@ export { loadPortAllocations, gitWorktrees, computeWorktrees, worktreesForProjec
 export { DISPOSABLE_DIRS, dirSizeKb, findDisposable, diskEligible, projectReclaim, reclaimReport } from './reclaim.mjs';
 export { cleanupReport, projectCleanup, chatArchiveReadiness, actionFor, openChats,
   removeWorktree, removeCmd, undoCmd, unlockCmd } from './cleanup.mjs';
+export { chatsWithoutTask, chatsWithoutTaskSignature, startChatsInBackground } from './chats-without-task.mjs';
 export { gitCommits, commitsPerDay, mergesPerDay, parseGraphLog, aheadBehind, matchBranchTask, gitDag, listStashes, spliceWorktreeRows, spliceStashRows, gitDagWithStashesAndWorktrees } from './git-views.mjs';
 export { lightWorktreeStats, taskCountsFromFrontmatter, projectOverview, worktreeNamesForProject, annotateWorktree } from './overview.mjs';
 export { worktreeUnmergedCount, projectUnmerged } from './unmerged.mjs';

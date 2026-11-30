@@ -49,6 +49,7 @@ const EMPTY: Pick<PlanTask, 'type' | 'labels' | 'status' | 'unmet' | 'waitedOnBy
   imports: [TooltipModule, TaskChipComponent, FlagComponent, AgentStateComponent, LabelChipComponent, TaskSquaresComponent],
   templateUrl: './plan-card.component.html',
   styleUrl: './plan-card.component.scss',
+  host: { class: 'pcard-host' },
 })
 export class PlanCardComponent {
   task = input.required<PlanCardTask>();

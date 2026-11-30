@@ -11,6 +11,63 @@ mirrors the `v*` release tags, not every intermediate bump.
 
 ## [Unreleased]
 
+## [2.44.0] — 2026-11-30
+
+### Fixed
+
+- **The Files tab's diff for the task link answered with a server error.** The
+  task link `.cogyard/tasks` is listed in every Files tree, and asking for its
+  diff made the server try to read the folder it points at, which failed with
+  a 500. A link that isn't a plain file inside the worktree (a link to a
+  folder, a link leading outside the repo, a broken link, or a path through
+  such a link) now has an empty diff, and nothing behind it is read. Before,
+  a path through a link leading out of the repo returned the file's text as a
+  diff, even though opening the same path as a file was refused.
+
+## [2.43.0] — 2026-11-29
+
+### Added
+
+- **Chats with no task show on the Plan and All tabs** — an open chat that
+  belongs to a project but has worked on no task (a research chat, a
+  discussion, a chat about to file a task) now gets a "Chats with no task" band
+  under In progress on the Plan tab, and rows under each project's box on the
+  All tab, with its live state. Running or waiting chats always show; idle ones
+  only if used this week or last. A chat started by another chat sits under it.
+  A "Chats" switch on both tabs shows or hides them, and is remembered.
+- **The Cleanup tab shows every chat's live state** — under "Now", in place of
+  the date. A chat that is running or waiting on you is held as "in use" instead
+  of READY to archive, and `cogyard cleanup` and `cogyard sessions archivable`
+  hold it the same way.
+
+### Fixed
+
+- **The portal froze while the Cleanup report loaded.** The report ran on the
+  portal's only request thread, so every other request waited for it: up to
+  0.5 s for one project and 10.8 s for all projects. The whole report now runs
+  on a background thread, and no other request waits more than about 40 ms. The
+  report's contents are unchanged.
+- **The All page froze on its first load after a restart.** Its boxes and task
+  lists were computed on the request thread, holding other requests up to 0.7 s.
+  They now run on the background thread, and a page's read is never queued
+  behind a chat-list rebuild.
+- **The Plan and All tabs stalled about once a minute.** Rebuilding the
+  chat list ran inside whichever request asked first, so a poll that normally
+  takes 50 ms took over 1 s. The list is now built on the background thread and
+  every request answers from the last finished one.
+- **Some claimed tasks read "unknown" after a portal restart.** When a page
+  asked about several chats while one status check was running, only the first
+  was checked and nothing started another, so the rest stayed "unknown" until
+  asked again. The next check now starts at once.
+- **Autopilot left every worker chat inside its task worktree.** Claude Code
+  locks a worktree for the chat inside it, and autopilot workers stopped at the
+  merge point without leaving, so the manager's merge was refused and the
+  Cleanup tab showed those worktrees LIVE for days. Workers now leave their
+  worktree before they stop, the manager asks any that didn't, and a run ends
+  with no worktree locked.
+- **A failure listing chats no longer breaks the Plan and All tabs** — they keep
+  working, with no chats shown.
+
 ## [2.37.0] — 2026-11-25
 
 ### Added

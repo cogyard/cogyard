@@ -14,10 +14,24 @@ export interface WhenGroup { label: string; tasks: (RecentlyDoneTask & { note: s
 const DAY = 864e5;
 const at = (ymd: string) => { const [y, m, d] = ymd.split('-').map(Number); return new Date(y, m - 1, d); };
 
+// The first day of `d`'s week, by Settings' week start.
+const weekOfFn = (weekStart: 'sunday' | 'monday') => {
+  const first = weekStart === 'monday' ? 1 : 0;
+  return (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate() - ((d.getDay() - first + 7) % 7));
+};
+
+/** Is `d` in this week or last week, by the same week start? (task 279: which idle chats with no
+ *  task the Plan and All tabs show — the window "nothing closed this week or last" uses.) */
+export function thisWeekOrLast(d: Date, now: Date, weekStart: 'sunday' | 'monday'): boolean {
+  const weekOf = weekOfFn(weekStart);
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const weeks = Math.round((weekOf(today).getTime() - weekOf(d).getTime()) / (7 * DAY));
+  return weeks === 0 || weeks === 1;
+}
+
 export function groupByWhen(tasks: RecentlyDoneTask[], now: Date, weekStart: 'sunday' | 'monday'): WhenGroup[] {
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const first = weekStart === 'monday' ? 1 : 0;
-  const weekOf = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate() - ((d.getDay() - first + 7) % 7));
+  const weekOf = weekOfFn(weekStart);
   // Math.round: a daylight-saving change makes one "day" 23 or 25 hours.
   const label = (d: Date) => {
     const days = Math.round((today.getTime() - d.getTime()) / DAY);

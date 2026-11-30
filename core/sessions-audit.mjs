@@ -23,21 +23,27 @@
 // chat TITLE ("Pick up 74", "task 74", "#74") or the task file whose recorded
 // env.worktree matches. No fuzzy matching — a wrong join here could point the
 // cleanup gate at the wrong checkout.
+//
+// NOTHING HERE BLOCKS (task 280). The portal answers the Cleanup tab with these
+// verdicts on its one request thread, so every command they run — git, `ps`,
+// `lsof` — is awaited, never run synchronously: a synchronous `lsof` over every
+// process (~0.4s) and the per-project git calls chained back to back held every
+// other request up to 0.85s.
 
 import { join, basename, resolve as resolvePath } from 'node:path';
 import { existsSync, statSync, readFileSync } from 'node:fs';
-import { spawnSync, execFile } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { adapter } from './drivers.mjs';
-import { tryExec, findRepoRoot, defaultBranchSync } from './exec.mjs';
+import { findRepoRootP, gitP, defaultBranch } from './exec.mjs';
 import { loadTasks } from './frontmatter.mjs';
 import { resolveProjectForPath } from './usage.mjs';
 import { tasksDirOf } from './tasks-dir.mjs';
 
 // `git worktree list --porcelain`, keeping the LOCK REASON (core/worktrees.mjs
 // drops it; the pid inside it is how we detect a live session).
-function worktreesWithLocks(repoPath) {
-  const raw = tryExec('git worktree list --porcelain', { cwd: repoPath });
+async function worktreesWithLocks(repoPath) {
+  const raw = await gitP(['worktree', 'list', '--porcelain'], repoPath);
   if (!raw) return [];
   const entries = [];
   let cur = null;
@@ -70,10 +76,10 @@ function pidFromLockReason(reason) {
   return m ? Number(m[1]) : null;
 }
 
-function pidAlive(pid) {
+// `ps -p` exits 0 when the process exists.
+async function pidAlive(pid) {
   if (!pid) return false;
-  const r = spawnSync('ps', ['-p', String(pid)], { stdio: 'ignore' });
-  return r.status === 0;
+  try { await execFileP('ps', ['-p', String(pid)]); return true; } catch { return false; }
 }
 
 // The lock's pid is the process that CREATED the worktree. A chat that is
@@ -83,21 +89,24 @@ function pidAlive(pid) {
 // for a running chat's own worktree (task 148). The second signal: is any
 // running process's working directory inside the worktree — the agent, its
 // shell, a dev server. One `lsof` over every process (~0.4s), memoised briefly
-// so a report judging dozens of worktrees pays for it once, and only reached
-// when some lock's pid is already dead. null = lsof unavailable/failed.
+// so a report judging dozens of worktrees pays for it once — the memo holds the
+// one run's promise, so worktrees judged at the same time share it — and only
+// reached when some lock's pid is already dead. null = lsof unavailable/failed.
 let cwdMemo = { at: 0, cwds: null };
 function processCwds() {
   if (Date.now() - cwdMemo.at < 5000) return cwdMemo.cwds;
-  const r = spawnSync('lsof', ['-w', '-d', 'cwd', '-Fn'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
-  // lsof exits 1 when it merely couldn't inspect some processes; its output is
-  // still good. Only a failure to run at all (r.error) means "don't know".
-  const cwds = r.error ? null
-    : String(r.stdout || '').split('\n').filter((l) => l.startsWith('n')).map((l) => l.slice(1));
+  const parse = (out) => String(out || '').split('\n').filter((l) => l.startsWith('n')).map((l) => l.slice(1));
+  const cwds = execFileP('lsof', ['-w', '-d', 'cwd', '-Fn'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+    .then(({ stdout }) => parse(stdout))
+    // lsof exits 1 when it merely couldn't inspect some processes; its output
+    // is still good (an exit code is a number). Only a failure to run at all —
+    // not found, output past maxBuffer — means "don't know".
+    .catch((e) => (typeof e?.code === 'number' ? parse(e.stdout) : null));
   cwdMemo = { at: Date.now(), cwds };
   return cwds;
 }
-function inUseByAnyProcess(dir) {
-  const cwds = processCwds();
+async function inUseByAnyProcess(dir) {
+  const cwds = await processCwds();
   if (!cwds) return false;
   const root = resolvePath(dir);
   return cwds.some((c) => c === root || c.startsWith(root + '/'));
@@ -168,9 +177,9 @@ async function originShaFor(repoPath, branch, originMap) {
 // Verdict for one worktree entry (never the main checkout — callers exclude it).
 //
 // The ladder and its order are UNCHANGED — this is the same sequence of
-// questions, asked without blocking: the lock checks stay synchronous (reading a
-// porcelain field and one `ps`), and the two git questions that actually cost
-// something are awaited, so a caller can have every worktree in flight at once.
+// questions, asked without blocking: every command is awaited (the lock checks'
+// `ps` and `lsof` too, task 280), so a caller can have every worktree in flight
+// at once and the thread stays free for other requests meanwhile.
 // `mergedSet` is the batched answer to "is this branch merged"; passing null
 // falls back to asking git per branch. `originMap` is the same for "where is
 // origin/<branch>" (originBranchMap); null falls back to one rev-parse.
@@ -182,8 +191,8 @@ async function originShaFor(repoPath, branch, originMap) {
 // with the detail saying which.
 async function verdictFor(entry, base, repoPath, mergedSet = null, originMap = null) {
   const pid = pidFromLockReason(entry.lockReason);
-  if (entry.locked && pidAlive(pid)) return { verdict: 'LIVE', detail: `locked by running pid ${pid}` };
-  if (entry.locked && inUseByAnyProcess(entry.path)) {
+  if (entry.locked && await pidAlive(pid)) return { verdict: 'LIVE', detail: `locked by running pid ${pid}` };
+  if (entry.locked && await inUseByAnyProcess(entry.path)) {
     return { verdict: 'LIVE', detail: `locked; its recorded pid ${pid ?? '?'} is gone, but a running process is working inside it` };
   }
   if (entry.locked) return { verdict: 'LOCKED', detail: entry.lockReason ? `lock: ${entry.lockReason}` : 'locked (no reason recorded)' };
@@ -193,9 +202,11 @@ async function verdictFor(entry, base, repoPath, mergedSet = null, originMap = n
   if (dirtyCount > 0) return { verdict: 'DIRTY', detail: `${dirtyCount} uncommitted change(s) — would be destroyed` };
   if (!entry.branch) return { verdict: 'UNKNOWN', detail: 'detached HEAD — refusing to judge' };
   if (!base) return { verdict: 'UNKNOWN', detail: 'no default branch resolved' };
+  // `merge-base --is-ancestor` answers by its exit code: 0 (an empty string
+  // here) is yes, anything else (null) no.
   const merged = mergedSet
     ? mergedSet.has(entry.branch)
-    : spawnSync('git', ['merge-base', '--is-ancestor', entry.branch, base], { cwd: repoPath, stdio: 'ignore' }).status === 0;
+    : (await tryExecAsync(['merge-base', '--is-ancestor', entry.branch, base], { cwd: repoPath })) !== null;
   if (!merged) {
     const [n, head, originSha] = await Promise.all([
       tryExecAsync(['rev-list', '--count', `${base}..${entry.branch}`], { cwd: repoPath }),
@@ -245,19 +256,20 @@ async function resolveChat(s, repoCache) {
     bytes: files.reduce((n, f) => { try { return n + statSync(f).size; } catch { return n; } }, 0),
   };
 
-  const repoPath = s.cwd && existsSync(s.cwd) ? findRepoRoot(s.cwd) : null;
+  const repoPath = s.cwd && existsSync(s.cwd) ? await findRepoRootP(s.cwd) : null;
   if (!repoPath) { row.verdict = 'NO_REPO'; row.detail = 'chat cwd is gone or not a git repo'; return row; }
   row.repoPath = repoPath;
 
+  // The cache holds each repo's answer as it is being read, so the chats of one
+  // repo resolved at the same time share one read.
   if (!repoCache.has(repoPath)) {
-    const all = worktreesWithLocks(repoPath);
-    repoCache.set(repoPath, {
+    repoCache.set(repoPath, Promise.all([worktreesWithLocks(repoPath), defaultBranch(repoPath)]).then(([all, base]) => ({
       worktrees: all.slice(1), // [0] is the main checkout — never a candidate
-      base: defaultBranchSync(repoPath),
+      base,
       recorded: recordedWorktreeByTask(repoPath),
-    });
+    })));
   }
-  const repo = repoCache.get(repoPath);
+  const repo = await repoCache.get(repoPath);
 
   // Join: recorded env.worktree for the title's task id, else task-NNN-* name.
   let wt = null;
@@ -333,14 +345,14 @@ function findChats(query) {
 // worktree and quadratically annoying for a backlog of them — and this report is
 // what the Cleanup tab waits on before it can render anything.
 async function allWorktreeCandidates(startDir) {
-  const repoPath = findRepoRoot(startDir || process.cwd());
+  const repoPath = await findRepoRootP(startDir || process.cwd());
   if (!repoPath) return { repoPath: null, rows: [] };
-  const base = defaultBranchSync(repoPath);
+  const [base, all] = await Promise.all([defaultBranch(repoPath), worktreesWithLocks(repoPath)]);
   const recorded = recordedWorktreeByTask(repoPath);
   const nameToTask = new Map([...recorded].map(([id, name]) => [name, id]));
   const project = resolveProjectForPath(repoPath);
   const [mergedSet, originMap] = await Promise.all([mergedBranchSet(repoPath, base), originBranchMap(repoPath)]);
-  const entries = worktreesWithLocks(repoPath).slice(1); // [0] = main checkout
+  const entries = all.slice(1); // [0] = main checkout
   const rows = await Promise.all(entries.map(async (wt) => {
     const name = basename(wt.path);
     const m = name.match(/^task-0*(\d+)(?:-|$)/);
@@ -364,11 +376,11 @@ async function allWorktreeCandidates(startDir) {
 // paid on every single removal.
 async function worktreeCandidate(startDir, worktreePath) {
   const target = resolvePath(worktreePath);
-  const repoPath = findRepoRoot(startDir || process.cwd());
+  const repoPath = await findRepoRootP(startDir || process.cwd());
   if (!repoPath) return null;
-  const entry = worktreesWithLocks(repoPath).slice(1).find((w) => resolvePath(w.path) === target);
+  const [all, base] = await Promise.all([worktreesWithLocks(repoPath), defaultBranch(repoPath)]);
+  const entry = all.slice(1).find((w) => resolvePath(w.path) === target);
   if (!entry) return null;
-  const base = defaultBranchSync(repoPath);
   const recorded = recordedWorktreeByTask(repoPath);
   const name = basename(entry.path);
   const m = name.match(/^task-0*(\d+)(?:-|$)/);
@@ -392,7 +404,12 @@ async function worktreeCandidate(startDir, worktreePath) {
 // consumers are read-only reports — core/cleanup.mjs also exports the removal.
 //
 // The four keys are load-bearing: they ship in `sessions archivable --json`.
-function archiveBucketOf(verdict) {
+//
+// A chat in use — running or waiting on you (`inUse`, core/live-state.mjs
+// inUseWhy) — is in flight whatever its worktree says, as the Cleanup tab and
+// `cogyard cleanup` hold it (task 279): archiving it would stop it mid-turn.
+function archiveBucketOf(verdict, { inUse = false } = {}) {
+  if (inUse) return 'in_flight';
   if (verdict === 'REMOVABLE' || verdict === 'NO_WORKTREE') return 'safe';
   if (verdict === 'LOCKED') return 'safe_stale_lock';
   // PUSHED is in flight too: backed up on origin, but the work has not landed,

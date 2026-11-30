@@ -151,6 +151,12 @@ core.seedSharedAxes();
 
 server.listen(PORT, () => log.info({ port: PORT }, 'cogyard API listening'));
 
+// The chats with no task (task 279) are built in a worker thread, never inside a
+// request: a build takes ~1s warm and ~6.5s cold, and inside a poll it stalled
+// every other request behind it. Started at boot, so the first build is under
+// way before the first page asks.
+core.startChatsInBackground({ onError: (err) => log.warn({ err: err.message }, 'chats-with-no-task build failed') });
+
 // Keep the model price table current (task 113). A hand-maintained table means
 // every new model prices at null and its work silently reads as $0 until a human
 // notices — so the always-on portal pulls live rates on boot and every 24h, and

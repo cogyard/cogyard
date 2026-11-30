@@ -23,8 +23,8 @@ const FAKE_HOME = join(ROOT, 'user');
 process.env.HOME = FAKE_HOME;
 after(() => rmSync(ROOT, { recursive: true, force: true }));
 
-const { loadAdapter, NOOP } = await import('../core/drivers.mjs');
-const { recordEvent, liveForTask, liveSignature, pruneGone } = await import('../core/live-state.mjs');
+const { loadAdapter, NOOP, adapter: active } = await import('../core/drivers.mjs');
+const { recordEvent, liveForTask, liveForChat, chatStatuses, liveSignature, pruneGone } = await import('../core/live-state.mjs');
 const claude = await loadAdapter('claude');
 const parse = (input) => claude.liveState.parseHook(input);
 
@@ -298,6 +298,54 @@ test('a claimed task carries its chat and whether the logo can open it', () => {
   assert.deepEqual([gone.state, gone.canOpen], ['deleted', false], 'a deleted chat: nothing to show');
   const noChat = liveForTask(claimed(5, { claimed_by_session: null }), { dir, user: 'Ben', chatStatus: open });
   assert.deepEqual([noChat.session, noChat.canOpen], [null, false], 'a claim with no chat recorded');
+});
+
+// --- a chat that holds no task (task 279) --------------------------------------
+
+test('a chat with no task reads its own state, the same as a claimed task\'s chat would', () => {
+  const dir = freshDir();
+  feed(dir, [{ session_id: S, hook_event_name: 'UserPromptSubmit' }], 2_000_000);
+  const live = liveForChat(S, { dir, chatStatus: open });
+  assert.deepEqual([live.state, live.since, live.session, live.canOpen, live.autopilot], ['working', 2_000_000, S, true, false]);
+  assert.deepEqual(live, liveForTask(claimed(5), { dir, user: 'Ben', chatStatus: open }), 'one reading for both');
+  feed(dir, [{ session_id: S, hook_event_name: 'Stop', background_tasks: [SERVER] }], 2_010_000);
+  assert.equal(liveForChat(S, { dir, chatStatus: open }).state, 'background');
+  assert.equal(liveForChat('never-heard', { dir, chatStatus: open }).state, 'unknown', 'nothing to go on: not assumed anything');
+  assert.equal(liveForChat(null, { dir, chatStatus: open }), null);
+});
+
+test('a chat with no task: archived or deleted in the app reads so, and its logo opens nothing', () => {
+  const dir = freshDir();
+  feed(dir, [{ session_id: S, hook_event_name: 'Stop', background_tasks: [] }], Date.now() - 3600_000);
+  const a = liveForChat(S, { dir, chatStatus: chats({ [S]: 'archived' }) });
+  assert.deepEqual([a.state, a.canOpen], ['archived', false]);
+  assert.equal(liveForChat(S, { dir, chatStatus: chats({ [S]: 'deleted' }) }).state, 'deleted');
+});
+
+test('a chat\'s own state, never one of its workers\'', () => {
+  const dir = freshDir();
+  const t0 = Date.now() - 60_000;
+  feed(dir, [
+    { session_id: S, hook_event_name: 'UserPromptSubmit' },
+    { session_id: S, hook_event_name: 'PostToolUse', tool_name: 'Agent', tool_input: { description: 'task 7: x', prompt: '…' }, tool_response: { agentId: 'wA' } },
+    { session_id: S, hook_event_name: 'Stop', background_tasks: [] },
+    { session_id: S, agent_id: 'wA', hook_event_name: 'PermissionRequest', tool_name: 'Bash' },
+  ], t0);
+  assert.equal(liveForChat(S, { dir, chatStatus: open }).state, 'stopped', 'the worker waits; the chat itself is idle');
+});
+
+test('chatStatuses asks the driver ONCE for every chat it hasn\'t seen, not once per chat', () => {
+  const real = active.sessions.status;
+  const calls = [];
+  active.sessions.status = (ids) => { calls.push([...ids]); return Object.fromEntries(ids.map((id) => [id, id.startsWith('arch') ? 'archived' : 'open'])); };
+  try {
+    const got = chatStatuses(['c1', 'arch-2', 'c3']);
+    assert.deepEqual([...got], [['c1', 'open'], ['arch-2', 'archived'], ['c3', 'open']]);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(new Set(calls[0]), new Set(['c1', 'arch-2', 'c3']));
+    chatStatuses(['c1', 'c3']);
+    assert.equal(calls.length, 1, 'all known and fresh: no call');
+  } finally { active.sessions.status = real; }
 });
 
 test('an API error ends the turn as error, with its type, until the next prompt; a chat silent for months keeps its state', () => {

@@ -26,6 +26,7 @@ import { readState, keyOf } from './refs.mjs';
 import { outputSlugs, briefsDir, heartbeatsDir, driftPath } from './job-output.mjs';
 import { tasksDirOf } from './tasks-dir.mjs';
 import { liveSignature } from './live-state.mjs';
+import { chatsWithoutTaskSignature } from './chats-without-task.mjs';
 
 // Server-formatted relative ages ("5 minutes ago") in /api/tasks change with the
 // clock, not with any file. Folding a coarse clock bucket into that code bounds
@@ -121,6 +122,9 @@ function makeCtx() {
     // What the agent on each claimed task is doing (task 202) — states only,
     // not every event (core/live-state.mjs liveSignature says why).
     live: () => once('live', () => liveSignature()),
+    // Which open chats hold no task, per project (task 279) — the list moves
+    // when a chat joins or leaves it, which no store or ref records.
+    chats: () => once('chats', () => chatsWithoutTaskSignature()),
   };
 }
 
@@ -150,12 +154,14 @@ function branchesCode(ctx, proj) {
 // GET /api/plan (task 179) — task files (store), ref tips + worktree admin
 // entries (a parked task's unmerged branch commits; which claimed worktrees are
 // live; tracked files follow HEAD), and every OTHER project's store, because a
-// task elsewhere can depend on ours (`<slug>#<id>`) or ours on it; and the
-// live agent state on claimed tasks (task 202).
+// task elsewhere can depend on ours (`<slug>#<id>`) or ours on it; the live
+// agent state on claimed tasks (task 202); and the chats with no task (task 279)
+// — their states are in ctx.live() too, since liveSignature covers every chat's
+// record and the listed chats' archived/deleted status.
 function planCode(ctx, proj, projects) {
   const refs = ctx.refs(proj.path);
   if (refs == null) return null;
-  const parts = ['plan', st(REGISTRY_PATH), ctx.store(proj.path), refs, ctx.live()];
+  const parts = ['plan', st(REGISTRY_PATH), ctx.store(proj.path), refs, ctx.live(), ctx.chats()];
   for (const p of projects) if (!p.error && p.slug !== proj.slug) parts.push(p.slug, ctx.store(p.path));
   return hash(parts);
 }
@@ -188,8 +194,9 @@ function inProgressCode(ctx, projects) {
 }
 
 // One project's box WITHOUT the live agent state (task 265): exactly planCode's
-// and recentCode's inputs minus ctx.live(). core/in-progress.mjs keeps each box
-// on this signal and reads the agent state fresh on every call, so an agent
+// and recentCode's inputs minus ctx.live() and ctx.chats(). core/in-progress.mjs
+// keeps each box on this signal and reads the agent state and the chats with no
+// task (task 279) fresh on every call, so an agent
 // changing state anywhere recomputes no project's plan — the expensive part.
 // One ctx for every project, so each store and repo is signed once. → Map<slug,
 // signal | null> (null = recompute, never cache).

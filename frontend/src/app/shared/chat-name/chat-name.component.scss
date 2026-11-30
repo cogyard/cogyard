@@ -1,0 +1,6 @@
+// Layout only (docs/UI-CONVENTIONS.md): the icon's size is styles.scss
+// .chat-ico, the card's parts styles.scss .pcard; the text and its colour are
+// the place's.
+:host { display: contents; }
+// The title takes the rest of the line and is cut with "…" rather than wrap.
+.cn-title { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
